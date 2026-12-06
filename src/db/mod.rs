@@ -854,6 +854,12 @@ pub struct DailySummaryRow {
     pub weight_source: Option<String>,
     pub sleep_source: Option<String>,
     pub steps_source: Option<String>,
+    pub light_minutes: Option<i64>,
+    pub moderate_minutes: Option<i64>,
+    pub vigorous_minutes: Option<i64>,
+    pub active_zone_minutes: Option<i64>,
+    pub activity_calories_kcal: Option<f64>,
+    pub exercises_summary: Option<String>,
 }
 
 /// Menghitung ulang ringkasan harian dari SQLite untuk `(user_id, local_date)`.
@@ -925,6 +931,37 @@ pub async fn recompute_daily_summary(
         None
     };
 
+    let activity_row: Option<(i64, i64, i64, i64, f64, Option<String>)> = sqlx::query_as(
+        "SELECT light_minutes, moderate_minutes, vigorous_minutes, active_zone_minutes,
+                activity_calories_kcal, exercises_json
+         FROM activity_intensity_daily
+         WHERE user_id = ? AND local_date = ?
+         ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(local_date)
+    .fetch_optional(db)
+    .await?;
+
+    let (
+        light_minutes,
+        moderate_minutes,
+        vigorous_minutes,
+        active_zone_minutes,
+        activity_calories_kcal,
+        exercises_summary,
+    ) = match activity_row {
+        Some((l, m, v, azm, kcal_act, ex)) => (
+            Some(l),
+            Some(m),
+            Some(v),
+            Some(azm),
+            (kcal_act > 0.0).then_some(kcal_act),
+            ex,
+        ),
+        None => (None, None, None, None, None, None),
+    };
+
     Ok(DailySummaryRow {
         local_user_id: user_id.0,
         local_date: local_date.to_owned(),
@@ -939,5 +976,54 @@ pub async fn recompute_daily_summary(
         weight_source,
         sleep_source,
         steps_source,
+        light_minutes,
+        moderate_minutes,
+        vigorous_minutes,
+        active_zone_minutes,
+        activity_calories_kcal,
+        exercises_summary,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_activity_intensity(
+    db: &SqlitePool,
+    user_id: UserId,
+    provider: &str,
+    local_date: &str,
+    light_minutes: i64,
+    moderate_minutes: i64,
+    vigorous_minutes: i64,
+    active_zone_minutes: i64,
+    activity_calories_kcal: f64,
+    exercises_json: Option<&str>,
+    updated_at: i64,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO activity_intensity_daily (
+            user_id, provider, local_date, light_minutes, moderate_minutes,
+            vigorous_minutes, active_zone_minutes, activity_calories_kcal, exercises_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, provider, local_date) DO UPDATE SET
+            light_minutes = excluded.light_minutes,
+            moderate_minutes = excluded.moderate_minutes,
+            vigorous_minutes = excluded.vigorous_minutes,
+            active_zone_minutes = excluded.active_zone_minutes,
+            activity_calories_kcal = excluded.activity_calories_kcal,
+            exercises_json = excluded.exercises_json,
+            updated_at = excluded.updated_at",
+    )
+    .bind(user_id)
+    .bind(provider)
+    .bind(local_date)
+    .bind(light_minutes)
+    .bind(moderate_minutes)
+    .bind(vigorous_minutes)
+    .bind(active_zone_minutes)
+    .bind(activity_calories_kcal)
+    .bind(exercises_json)
+    .bind(updated_at)
+    .execute(db)
+    .await?;
+    Ok(())
 }

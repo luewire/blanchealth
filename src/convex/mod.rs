@@ -480,6 +480,24 @@ impl<'a> ConvexClient<'a> {
             if let Some(v) = &s.steps_source {
                 obj.insert("stepsSource".to_owned(), serde_json::json!(v));
             }
+            if let Some(v) = s.light_minutes {
+                obj.insert("lightMinutes".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = s.moderate_minutes {
+                obj.insert("moderateMinutes".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = s.vigorous_minutes {
+                obj.insert("vigorousMinutes".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = s.active_zone_minutes {
+                obj.insert("activeZoneMinutes".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = s.activity_calories_kcal {
+                obj.insert("activityCaloriesKcal".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = &s.exercises_summary {
+                obj.insert("exercisesSummary".to_owned(), serde_json::json!(v));
+            }
         }
         self.http
             .post(format!("{}/worker/summaries", self.config.site_url))

@@ -255,6 +255,12 @@ export const pushDailySummary = internalMutation({
     weightSource: v.optional(v.string()),
     sleepSource: v.optional(v.string()),
     stepsSource: v.optional(v.string()),
+    lightMinutes: v.optional(v.number()),
+    moderateMinutes: v.optional(v.number()),
+    vigorousMinutes: v.optional(v.number()),
+    activeZoneMinutes: v.optional(v.number()),
+    activityCaloriesKcal: v.optional(v.number()),
+    exercisesSummary: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const user = await ctx.db

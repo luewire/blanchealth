@@ -251,6 +251,12 @@ export default defineSchema({
     weightSource: v.optional(v.string()),
     sleepSource: v.optional(v.string()),
     stepsSource: v.optional(v.string()),
+    lightMinutes: v.optional(v.number()),
+    moderateMinutes: v.optional(v.number()),
+    vigorousMinutes: v.optional(v.number()),
+    activeZoneMinutes: v.optional(v.number()),
+    activityCaloriesKcal: v.optional(v.number()),
+    exercisesSummary: v.optional(v.string()),
     computedAt: v.number(),
   })
     .index("by_user_date", ["userId", "localDate"])

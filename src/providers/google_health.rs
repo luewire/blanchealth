@@ -7,7 +7,7 @@ use sqlx::SqlitePool;
 use crate::{
     config::google_health_oauth_config,
     crypto::MasterKey,
-    db::{load_oauth_tokens_with_fallback, user_timezone},
+    db::{load_oauth_tokens_with_fallback, upsert_activity_intensity, user_timezone},
     domain::{UserId, day_bounds_for_tz, hour_in_tz, local_date_for_tz, parse_tz},
     providers::{
         BoxFuture, CanonicalRecord, FetchPage, Metric, WearableProvider, get_sync_cursor,
@@ -672,6 +672,329 @@ async fn fetch_google_health_json(
     Ok(resp.json().await?)
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ExerciseItem {
+    pub title: String,
+    pub duration_minutes: i64,
+    pub calories_kcal: Option<i64>,
+    pub intensity: String,
+}
+
+pub fn parse_google_health_active_minutes(
+    pages: &[serde_json::Value],
+    target_date: NaiveDate,
+    tz_name: &str,
+) -> (i64, i64, i64) {
+    let tz = parse_tz(tz_name);
+    let mut light = 0_i64;
+    let mut moderate = 0_i64;
+    let mut vigorous = 0_i64;
+
+    for payload in pages {
+        let Some(points) = payload.get("dataPoints").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for p in points {
+            let start_ms = parse_google_timestamp_ms(
+                p.pointer("/activeMinutes/interval/startTime")
+                    .or_else(|| p.pointer("/interval/startTime"))
+                    .and_then(|v| v.as_str()),
+                p.pointer("/activeMinutes/interval/civilStartTime")
+                    .or_else(|| p.pointer("/interval/civilStartTime"))
+                    .and_then(|v| v.as_str()),
+                p.pointer("/activeMinutes/interval/utcOffset")
+                    .or_else(|| p.pointer("/interval/utcOffset"))
+                    .and_then(|v| v.as_str()),
+                tz,
+            );
+            let Some(ts) = start_ms else { continue };
+            let Some(dt) = chrono::DateTime::from_timestamp_millis(ts) else {
+                continue;
+            };
+            if dt.with_timezone(&tz).date_naive() != target_date {
+                continue;
+            }
+            let level = p
+                .pointer("/activeMinutes/activityLevel")
+                .or_else(|| p.pointer("/activityLevel"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let mins = p
+                .pointer("/activeMinutes/activeMinutes")
+                .or_else(|| p.pointer("/activeMinutes/minutes"))
+                .or_else(|| p.pointer("/activeMinutes/durationMinutes"))
+                .and_then(json_f64)
+                .map(|v| v.round() as i64)
+                .unwrap_or_else(|| {
+                    let end_ms = parse_google_timestamp_ms(
+                        p.pointer("/activeMinutes/interval/endTime")
+                            .or_else(|| p.pointer("/interval/endTime"))
+                            .and_then(|v| v.as_str()),
+                        p.pointer("/activeMinutes/interval/civilEndTime")
+                            .or_else(|| p.pointer("/interval/civilEndTime"))
+                            .and_then(|v| v.as_str()),
+                        p.pointer("/activeMinutes/interval/utcOffset")
+                            .or_else(|| p.pointer("/interval/utcOffset"))
+                            .and_then(|v| v.as_str()),
+                        tz,
+                    );
+                    end_ms
+                        .map(|e| ((e - ts) / 60_000).max(0))
+                        .unwrap_or(0)
+                });
+            if mins <= 0 {
+                continue;
+            }
+            if level.contains("VIGOROUS") || level.contains("PEAK") || level.contains("CARDIO") {
+                vigorous += mins;
+            } else if level.contains("MODERATE") || level.contains("FAT_BURN") {
+                moderate += mins;
+            } else {
+                light += mins;
+            }
+        }
+    }
+    (light, moderate, vigorous)
+}
+
+pub fn parse_google_health_active_zone_minutes(
+    pages: &[serde_json::Value],
+    target_date: NaiveDate,
+    tz_name: &str,
+) -> i64 {
+    let tz = parse_tz(tz_name);
+    let mut total = 0_i64;
+    for payload in pages {
+        let Some(points) = payload.get("dataPoints").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for p in points {
+            let start_ms = parse_google_timestamp_ms(
+                p.pointer("/activeZoneMinutes/interval/startTime")
+                    .or_else(|| p.pointer("/interval/startTime"))
+                    .and_then(|v| v.as_str()),
+                p.pointer("/activeZoneMinutes/interval/civilStartTime")
+                    .or_else(|| p.pointer("/interval/civilStartTime"))
+                    .and_then(|v| v.as_str()),
+                p.pointer("/activeZoneMinutes/interval/utcOffset")
+                    .or_else(|| p.pointer("/interval/utcOffset"))
+                    .and_then(|v| v.as_str()),
+                tz,
+            );
+            let Some(ts) = start_ms else { continue };
+            let Some(dt) = chrono::DateTime::from_timestamp_millis(ts) else {
+                continue;
+            };
+            if dt.with_timezone(&tz).date_naive() != target_date {
+                continue;
+            }
+            let azm = p
+                .pointer("/activeZoneMinutes/activeZoneMinutes")
+                .or_else(|| p.pointer("/activeZoneMinutes/zoneMinutes"))
+                .or_else(|| p.pointer("/activeZoneMinutes/minutes"))
+                .and_then(json_f64)
+                .map(|v| v.round() as i64)
+                .unwrap_or(1);
+            if azm > 0 {
+                total += azm;
+            }
+        }
+    }
+    total
+}
+
+pub fn parse_google_health_exercises(
+    pages: &[serde_json::Value],
+    target_date: NaiveDate,
+    tz_name: &str,
+) -> (Vec<ExerciseItem>, f64) {
+    let tz = parse_tz(tz_name);
+    let mut items = Vec::new();
+    let mut total_kcal = 0.0_f64;
+
+    for payload in pages {
+        let Some(points) = payload.get("dataPoints").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for p in points {
+            let start_ms = parse_google_timestamp_ms(
+                p.pointer("/exercise/interval/startTime")
+                    .or_else(|| p.pointer("/interval/startTime"))
+                    .and_then(|v| v.as_str()),
+                p.pointer("/exercise/interval/civilStartTime")
+                    .or_else(|| p.pointer("/interval/civilStartTime"))
+                    .and_then(|v| v.as_str()),
+                p.pointer("/exercise/interval/utcOffset")
+                    .or_else(|| p.pointer("/interval/utcOffset"))
+                    .and_then(|v| v.as_str()),
+                tz,
+            );
+            let Some(ts) = start_ms else { continue };
+            let Some(dt) = chrono::DateTime::from_timestamp_millis(ts) else {
+                continue;
+            };
+            if dt.with_timezone(&tz).date_naive() != target_date {
+                continue;
+            }
+            let end_ms = parse_google_timestamp_ms(
+                p.pointer("/exercise/interval/endTime")
+                    .or_else(|| p.pointer("/interval/endTime"))
+                    .and_then(|v| v.as_str()),
+                p.pointer("/exercise/interval/civilEndTime")
+                    .or_else(|| p.pointer("/interval/civilEndTime"))
+                    .and_then(|v| v.as_str()),
+                p.pointer("/exercise/interval/utcOffset")
+                    .or_else(|| p.pointer("/interval/utcOffset"))
+                    .and_then(|v| v.as_str()),
+                tz,
+            );
+            let duration_minutes = end_ms
+                .map(|e| ((e - ts) / 60_000).max(1))
+                .unwrap_or(0);
+            let raw_title = p
+                .pointer("/exercise/displayName")
+                .or_else(|| p.pointer("/exercise/exerciseType"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Olahraga");
+            let title = raw_title
+                .replace('_', " ")
+                .to_lowercase()
+                .split_whitespace()
+                .map(|w| {
+                    let mut c = w.chars();
+                    match c.next() {
+                        Some(first) => format!("{}{}", first.to_uppercase(), c.as_str()),
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let kcal = p
+                .pointer("/exercise/metricsSummary/caloriesKcal")
+                .or_else(|| p.pointer("/exercise/caloriesKcal"))
+                .and_then(json_f64);
+            if let Some(k) = kcal {
+                total_kcal += k;
+            }
+            let azm = p
+                .pointer("/exercise/metricsSummary/activeZoneMinutes")
+                .and_then(json_f64)
+                .unwrap_or(0.0);
+            let intensity = if azm >= duration_minutes as f64 * 1.3 && duration_minutes > 0 {
+                "Vigorous".to_owned()
+            } else if azm > 0.0 || duration_minutes >= 15 {
+                "Moderate".to_owned()
+            } else {
+                "Ringan".to_owned()
+            };
+            items.push(ExerciseItem {
+                title,
+                duration_minutes,
+                calories_kcal: kcal.map(|k| k.round() as i64),
+                intensity,
+            });
+        }
+    }
+    (items, total_kcal)
+}
+
+async fn sync_google_health_activity_intensity(
+    db: &SqlitePool,
+    http: &reqwest::Client,
+    token: &str,
+    user_id: UserId,
+    tz_name: &str,
+    now_ms: i64,
+) {
+    let today_local = local_date_for_tz(Utc::now(), tz_name);
+    let today_str = today_local.format("%Y-%m-%d").to_string();
+    let day_civil_filter = format!(
+        "active_minutes.interval.civil_start_time >= \"{today_str}T00:00:00\""
+    );
+    let azm_civil_filter = format!(
+        "active_zone_minutes.interval.civil_start_time >= \"{today_str}T00:00:00\""
+    );
+    let ex_civil_filter = format!(
+        "exercise.interval.civil_start_time >= \"{today_str}T00:00:00\""
+    );
+
+    let (light, moderate, vigorous) = match fetch_google_health_pages_with_candidates(
+        http,
+        token,
+        "https://health.googleapis.com/v4/users/me/dataTypes/active-minutes/dataPoints",
+        &[&day_civil_filter],
+        500,
+        3,
+    )
+    .await
+    {
+        Ok(pages) => parse_google_health_active_minutes(&pages, today_local, tz_name),
+        Err(err) => {
+            log::debug!("Google Health active-minutes fetch skipped/failed: {err}");
+            (0, 0, 0)
+        }
+    };
+
+    let azm = match fetch_google_health_pages_with_candidates(
+        http,
+        token,
+        "https://health.googleapis.com/v4/users/me/dataTypes/active-zone-minutes/dataPoints",
+        &[&azm_civil_filter],
+        500,
+        3,
+    )
+    .await
+    {
+        Ok(pages) => parse_google_health_active_zone_minutes(&pages, today_local, tz_name),
+        Err(err) => {
+            log::debug!("Google Health active-zone-minutes fetch skipped/failed: {err}");
+            moderate + vigorous * 2
+        }
+    };
+
+    let (exercises, total_kcal) = match fetch_google_health_pages_with_candidates(
+        http,
+        token,
+        "https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints",
+        &[&ex_civil_filter],
+        25,
+        2,
+    )
+    .await
+    {
+        Ok(pages) => parse_google_health_exercises(&pages, today_local, tz_name),
+        Err(err) => {
+            log::debug!("Google Health exercise fetch skipped/failed: {err}");
+            (Vec::new(), 0.0)
+        }
+    };
+
+    let exercises_json = if exercises.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&exercises).ok()
+    };
+
+    if let Err(err) = upsert_activity_intensity(
+        db,
+        user_id,
+        "google_health",
+        &today_str,
+        light,
+        moderate,
+        vigorous,
+        azm,
+        total_kcal,
+        exercises_json.as_deref(),
+        now_ms,
+    )
+    .await
+    {
+        log::warn!("upsert_activity_intensity failed for user {user_id}: {err:#}");
+    }
+}
+
 pub async fn sync_google_health_for_user(
     db: &SqlitePool,
     http: &reqwest::Client,
@@ -710,6 +1033,8 @@ pub async fn sync_google_health_for_user(
         )
         .await?;
     }
+
+    sync_google_health_activity_intensity(db, http, &token, user_id, &tz_name, now_ms).await;
 
     sqlx::query(
         "UPDATE oauth_connections SET last_synced_at = ?, last_sync_status = 'ok' \

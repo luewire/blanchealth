@@ -39,6 +39,12 @@ export interface DailySummary {
   weightSource?: string;
   sleepSource?: string;
   stepsSource?: string;
+  lightMinutes?: number;
+  moderateMinutes?: number;
+  vigorousMinutes?: number;
+  activeZoneMinutes?: number;
+  activityCaloriesKcal?: number;
+  exercisesSummary?: string;
 }
 
 export interface DashboardState {

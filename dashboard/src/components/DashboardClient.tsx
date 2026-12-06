@@ -92,7 +92,7 @@ const DEMO_STATE: DashboardState = {
     { localDate: "2026-12-03", caloriesKcal: 1920, proteinGrams: 88, carbsGrams: 215, fatGrams: 60, waterMl: 2000, sleepMinutes: 430, steps: 7900, weightKg: 68.5 },
     { localDate: "2026-12-04", caloriesKcal: 2140, proteinGrams: 96, carbsGrams: 240, fatGrams: 68, waterMl: 1900, sleepMinutes: 410, steps: 9100, weightKg: 68.5 },
     { localDate: "2026-12-05", caloriesKcal: 1880, proteinGrams: 85, carbsGrams: 205, fatGrams: 59, waterMl: 2200, sleepMinutes: 450, steps: 8340, weightKg: 68.4 },
-    { localDate: "2026-12-06", caloriesKcal: 920, proteinGrams: 46, carbsGrams: 112, fatGrams: 29, waterMl: 1250, sleepMinutes: 408, steps: 7420, weightKg: 68.4 },
+    { localDate: "2026-12-06", caloriesKcal: 920, proteinGrams: 46, carbsGrams: 112, fatGrams: 29, waterMl: 1250, sleepMinutes: 408, steps: 7420, weightKg: 68.4, lightMinutes: 42, moderateMinutes: 24, vigorousMinutes: 8, activeZoneMinutes: 40, activityCaloriesKcal: 260, exercisesSummary: JSON.stringify([{ title: "Jalan Cepat", duration_minutes: 32, calories_kcal: 165, intensity: "Moderate" }]) },
   ],
   workerHeartbeat: {
     workerId: "vps-1",
@@ -857,9 +857,16 @@ export default function DashboardClient() {
                 <div>
                   <div className="text-sm text-muted">Berat badan</div>
                   <div className="mt-2 bh-metric-value text-ink">
-                    {todaySummary?.weightKg
-                      ? `${todaySummary.weightKg.toFixed(1).replace(".", ",")} kg`
-                      : "-"}
+                    {(() => {
+                      const latestWeight =
+                        todaySummary?.weightKg ??
+                        [...state.summaries]
+                          .reverse()
+                          .find((s) => typeof s.weightKg === "number")?.weightKg;
+                      return latestWeight
+                        ? `${latestWeight.toFixed(1).replace(".", ",")} kg`
+                        : "-";
+                    })()}
                   </div>
                   <div className="mt-1 text-xs text-muted">
                     {weightSeries.length >= 2
@@ -878,6 +885,133 @@ export default function DashboardClient() {
               </div>
             </div>
 
+            <div className="bh-card space-y-4">
+              {(() => {
+                const light = todaySummary?.lightMinutes ?? 0;
+                const moderate = todaySummary?.moderateMinutes ?? 0;
+                const vigorous = todaySummary?.vigorousMinutes ?? 0;
+                const azm =
+                  todaySummary?.activeZoneMinutes ?? moderate + vigorous * 2;
+                const totalMins = Math.max(1, light + moderate + vigorous);
+                const actKcal = Math.round(todaySummary?.activityCaloriesKcal ?? 0);
+                let exercises: Array<{
+                  title: string;
+                  duration_minutes: number;
+                  calories_kcal?: number;
+                  intensity: string;
+                }> = [];
+                if (todaySummary?.exercisesSummary) {
+                  try {
+                    const parsed = JSON.parse(todaySummary.exercisesSummary);
+                    if (Array.isArray(parsed)) exercises = parsed;
+                  } catch {
+                    // ignore malformed json
+                  }
+                }
+                const hasActivity =
+                  light > 0 || moderate > 0 || vigorous > 0 || azm > 0 || exercises.length > 0;
+
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-lg font-semibold text-ink">
+                          Aktivitas Fitbit
+                        </h2>
+                        <p className="text-xs text-muted">
+                          Intensitas zona gerak hari ini (target 30 Active Zone Minutes)
+                        </p>
+                      </div>
+                      <div className="flex items-baseline gap-2">
+                        <span className="bh-metric-value text-ink">{azm}</span>
+                        <span className="text-sm text-muted">AZM</span>
+                        {actKcal > 0 && (
+                          <span className="bh-chip">{actKcal} kkal aktif</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-paper-2 flex">
+                      {hasActivity ? (
+                        <>
+                          {light > 0 && (
+                            <div
+                              style={{
+                                width: `${(light / totalMins) * 100}%`,
+                                background: "var(--data-fat)",
+                              }}
+                              title={`Ringan ${light} mnt`}
+                            />
+                          )}
+                          {moderate > 0 && (
+                            <div
+                              style={{
+                                width: `${(moderate / totalMins) * 100}%`,
+                                background: "var(--data-carbs)",
+                              }}
+                              title={`Moderate ${moderate} mnt`}
+                            />
+                          )}
+                          {vigorous > 0 && (
+                            <div
+                              style={{
+                                width: `${(vigorous / totalMins) * 100}%`,
+                                background: "var(--data-protein)",
+                              }}
+                              title={`Vigorous ${vigorous} mnt`}
+                            />
+                          )}
+                        </>
+                      ) : (
+                        <div className="h-full w-0" />
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3 text-sm">
+                      <div className="bh-well">
+                        <div className="text-xs text-muted">Ringan</div>
+                        <div className="mt-1 bh-mono text-base font-semibold text-ink">
+                          {light} mnt
+                        </div>
+                      </div>
+                      <div className="bh-well">
+                        <div className="text-xs text-muted">Moderate</div>
+                        <div className="mt-1 bh-mono text-base font-semibold text-ink">
+                          {moderate} mnt
+                        </div>
+                      </div>
+                      <div className="bh-well">
+                        <div className="text-xs text-muted">Vigorous</div>
+                        <div className="mt-1 bh-mono text-base font-semibold text-ink">
+                          {vigorous} mnt
+                        </div>
+                      </div>
+                    </div>
+
+                    {exercises.length > 0 && (
+                      <ul className="divide-y divide-rule text-sm pt-1">
+                        {exercises.map((ex, i) => (
+                          <li
+                            key={`${ex.title}-${i}`}
+                            className="flex items-center justify-between py-2"
+                          >
+                            <div>
+                              <span className="font-medium text-ink">{ex.title}</span>
+                              <span className="ml-2 bh-chip">{ex.intensity}</span>
+                            </div>
+                            <div className="bh-mono text-xs text-ink-2">
+                              {ex.duration_minutes} mnt
+                              {ex.calories_kcal ? ` · ${ex.calories_kcal} kkal` : ""}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+
             <div className="grid gap-6 md:grid-cols-2">
               <section className="bh-card space-y-3">
                 <div className="flex items-center justify-between">
@@ -894,7 +1028,16 @@ export default function DashboardClient() {
                   const waterNow = Math.round(todaySummary?.waterMl ?? 0);
                   const stepsNow = todaySummary?.steps ?? 0;
                   const sleepMin = todaySummary?.sleepMinutes;
-                  const boostMl = stepsNow >= 10000 ? 500 : stepsNow >= 8000 ? 300 : 0;
+                  const moderate = todaySummary?.moderateMinutes ?? 0;
+                  const vigorous = todaySummary?.vigorousMinutes ?? 0;
+                  const azm =
+                    todaySummary?.activeZoneMinutes ?? moderate + vigorous * 2;
+                  const boostMl =
+                    stepsNow >= 10000 || vigorous >= 15
+                      ? 500
+                      : stepsNow >= 8000 || moderate >= 20
+                        ? 300
+                        : 0;
                   const waterGoal = targetWater + boostMl;
                   const remKcal = Math.max(0, targetCalories - kcalNow);
                   const remProtein = Math.max(0, targetProtein - proteinNow);
@@ -902,33 +1045,58 @@ export default function DashboardClient() {
                   const ghConn = state.connections.find((c) => c.provider === "google_health");
                   const ghOk = ghConn?.state === "connected";
 
+                  const topFocus =
+                    azm === 0 && stepsNow < 3000
+                      ? "Jalan kaki ringan 15–20 menit atau mulai sesi Moderate untuk membuka zona aktif hari ini."
+                      : sleepMin && sleepMin < 360 && vigorous >= 15
+                        ? "Tidur singkat setelah latihan intens — utamakan protein dan istirahat lebih awal malam ini."
+                        : remProtein > 25
+                          ? `Prioritaskan sumber protein (+${remProtein} g lagi) agar pemulihan aktivitas tetap optimal.`
+                          : remWater > 500
+                            ? `Kejar hidrasi ${remWater.toLocaleString("id-ID")} ml lagi agar keseimbangan cairan terjaga.`
+                            : "Ritme nutrisi, aktivitas, dan hidrasi Anda hari ini sudah sangat seimbang — pertahankan!";
+
                   return (
-                    <ul className="space-y-2 text-sm text-ink-2">
-                      <li>
-                        <span className="font-medium text-ink">Nutrisi: </span>
-                        {kcalNow === 0
-                          ? `Target hari ini ${targetCalories.toLocaleString("id-ID")} kkal & ${targetProtein} g protein. Mulai catat makanan lewat foto/teks di Telegram.`
-                          : remKcal > 0
-                            ? `Tersisa ~${remKcal.toLocaleString("id-ID")} kkal dan ${remProtein} g protein menuju target harian.`
-                            : `Target kalori terpenuhi (${kcalNow.toLocaleString("id-ID")} kkal). Jaga kecukupan protein (${proteinNow}/${targetProtein} g).`}
-                      </li>
-                      <li>
-                        <span className="font-medium text-ink">Tidur &amp; Aktivitas: </span>
-                        {sleepMin
-                          ? sleepMin < 360
-                            ? `Tidur ${Math.floor(sleepMin / 60)} j ${sleepMin % 60} m (singkat) — pilih makanan tinggi protein & batasi gula hari ini.`
-                            : `Tidur ${Math.floor(sleepMin / 60)} j ${sleepMin % 60} m (cukup) dengan ${stepsNow.toLocaleString("id-ID")} langkah.`
-                          : ghOk
-                            ? "Google Health terhubung — klik Sinkron di tab Perangkat untuk menarik tidur & langkah terbaru."
-                            : "Hubungkan Google Health di tab Perangkat agar tidur & langkah Fitbit Air masuk ke rekomendasi ini."}
-                      </li>
-                      <li>
-                        <span className="font-medium text-ink">Hidrasi: </span>
-                        {remWater > 0
-                          ? `Minum ${remWater.toLocaleString("id-ID")} ml lagi untuk mencapai ${waterGoal.toLocaleString("id-ID")} ml${boostMl > 0 ? ` (+${boostMl} ml karena ${stepsNow.toLocaleString("id-ID")} langkah)` : ""}.`
-                          : `Target hidrasi ${waterGoal.toLocaleString("id-ID")} ml hari ini tercapai.`}
-                      </li>
-                    </ul>
+                    <div className="space-y-3">
+                      <div className="bh-well text-sm text-ink">
+                        <span className="font-medium">Fokus utama: </span>
+                        {topFocus}
+                      </div>
+                      <ul className="space-y-2 text-sm text-ink-2">
+                        <li>
+                          <span className="font-medium text-ink">Aktivitas Fitbit: </span>
+                          {azm > 0
+                            ? `${azm} AZM (${moderate} mnt Moderate, ${vigorous} mnt Vigorous). ${azm >= 30 ? "Target zona aktif harian 30 AZM tercapai!" : `Tambah ${30 - azm} mnt gerak sedang untuk capai target harian.`}`
+                            : stepsNow > 0
+                              ? `${stepsNow.toLocaleString("id-ID")} langkah tercatat; tambahkan 20 mnt jalan cepat untuk masuk zona Moderate.`
+                              : ghOk
+                                ? "Google Health terhubung — klik Sinkron di tab Perangkat untuk menarik menit Moderate/Vigorous Fitbit Air."
+                                : "Hubungkan Google Health di tab Perangkat untuk melacak zona Moderate & Vigorous."}
+                        </li>
+                        <li>
+                          <span className="font-medium text-ink">Nutrisi: </span>
+                          {kcalNow === 0
+                            ? `Target hari ini ${targetCalories.toLocaleString("id-ID")} kkal & ${targetProtein} g protein. Kirim foto/teks makanan ke Telegram.`
+                            : remKcal > 0
+                              ? `Tersisa ~${remKcal.toLocaleString("id-ID")} kkal dan ${remProtein} g protein menuju target harian.`
+                              : `Target kalori terpenuhi (${kcalNow.toLocaleString("id-ID")} kkal). Jaga kecukupan protein (${proteinNow}/${targetProtein} g).`}
+                        </li>
+                        <li>
+                          <span className="font-medium text-ink">Tidur &amp; Pemulihan: </span>
+                          {sleepMin
+                            ? sleepMin < 360
+                              ? `Tidur ${Math.floor(sleepMin / 60)} j ${sleepMin % 60} m (singkat) — pilih makan tinggi protein & kurangi gula.`
+                              : `Tidur ${Math.floor(sleepMin / 60)} j ${sleepMin % 60} m (cukup) — kesiapan energi baik untuk latihan Moderate.`
+                            : "Belum ada data tidur tersinkron untuk hari ini."}
+                        </li>
+                        <li>
+                          <span className="font-medium text-ink">Hidrasi: </span>
+                          {remWater > 0
+                            ? `Minum ${remWater.toLocaleString("id-ID")} ml lagi menuju ${waterGoal.toLocaleString("id-ID")} ml${boostMl > 0 ? ` (+${boostMl} ml dari aktivitas)` : ""}.`
+                            : `Target hidrasi ${waterGoal.toLocaleString("id-ID")} ml hari ini tercapai.`}
+                        </li>
+                      </ul>
+                    </div>
                   );
                 })()}
                 {state.summaries.length > 0 && (
@@ -1037,7 +1205,7 @@ export default function DashboardClient() {
                           menit lalu
                         </p>
                       )}
-                      {conn?.state === "error" && conn.lastError && (
+                      {conn?.lastError && (
                         <p className="text-xs text-danger">
                           Gagal: {conn.lastError}
                         </p>

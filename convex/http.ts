@@ -227,6 +227,28 @@ http.route({
         typeof body.sleepSource === "string" ? body.sleepSource : undefined,
       stepsSource:
         typeof body.stepsSource === "string" ? body.stepsSource : undefined,
+      lightMinutes:
+        typeof body.lightMinutes === "number" ? body.lightMinutes : undefined,
+      moderateMinutes:
+        typeof body.moderateMinutes === "number"
+          ? body.moderateMinutes
+          : undefined,
+      vigorousMinutes:
+        typeof body.vigorousMinutes === "number"
+          ? body.vigorousMinutes
+          : undefined,
+      activeZoneMinutes:
+        typeof body.activeZoneMinutes === "number"
+          ? body.activeZoneMinutes
+          : undefined,
+      activityCaloriesKcal:
+        typeof body.activityCaloriesKcal === "number"
+          ? body.activityCaloriesKcal
+          : undefined,
+      exercisesSummary:
+        typeof body.exercisesSummary === "string"
+          ? body.exercisesSummary
+          : undefined,
     });
     return json(res);
   }),

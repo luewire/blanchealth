@@ -1132,4 +1132,110 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("localUserId"));
     }
+
+    #[tokio::test]
+    async fn parses_google_health_activity_and_exercise_into_daily_summary() {
+        use crate::providers::google_health::{
+            parse_google_health_active_minutes, parse_google_health_active_zone_minutes,
+            parse_google_health_exercises,
+        };
+
+        let target = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let active_pages = vec![serde_json::json!({
+            "dataPoints": [
+                {
+                    "activeMinutes": {
+                        "activityLevel": "LIGHT",
+                        "activeMinutes": 18,
+                        "interval": { "civilStartTime": "2026-12-07T07:00:00" }
+                    }
+                },
+                {
+                    "activeMinutes": {
+                        "activityLevel": "MODERATE",
+                        "activeMinutes": 25,
+                        "interval": { "civilStartTime": "2026-12-07T08:00:00" }
+                    }
+                },
+                {
+                    "activeMinutes": {
+                        "activityLevel": "VIGOROUS",
+                        "activeMinutes": 10,
+                        "interval": { "civilStartTime": "2026-12-07T09:00:00" }
+                    }
+                }
+            ]
+        })];
+        assert_eq!(
+            parse_google_health_active_minutes(&active_pages, target, "Asia/Jakarta"),
+            (18, 25, 10)
+        );
+
+        let azm_pages = vec![serde_json::json!({
+            "dataPoints": [
+                {
+                    "activeZoneMinutes": {
+                        "activeZoneMinutes": 45,
+                        "interval": { "civilStartTime": "2026-12-07T08:00:00" }
+                    }
+                }
+            ]
+        })];
+        assert_eq!(
+            parse_google_health_active_zone_minutes(&azm_pages, target, "Asia/Jakarta"),
+            45
+        );
+
+        let ex_pages = vec![serde_json::json!({
+            "dataPoints": [
+                {
+                    "exercise": {
+                        "exerciseType": "WALKING",
+                        "interval": {
+                            "civilStartTime": "2026-12-07T08:00:00",
+                            "civilEndTime": "2026-12-07T08:30:00"
+                        },
+                        "metricsSummary": {
+                            "caloriesKcal": 150.0,
+                            "activeZoneMinutes": 25.0
+                        }
+                    }
+                }
+            ]
+        })];
+        let (exercises, kcal) =
+            parse_google_health_exercises(&ex_pages, target, "Asia/Jakarta");
+        assert_eq!(exercises.len(), 1);
+        assert_eq!(exercises[0].title, "Walking");
+        assert_eq!(exercises[0].duration_minutes, 30);
+        assert_eq!(exercises[0].intensity, "Moderate");
+        assert!((kcal - 150.0).abs() < 0.01);
+
+        let db = setup_test_db().await;
+        let ex_json = serde_json::to_string(&exercises).unwrap();
+        crate::db::upsert_activity_intensity(
+            &db,
+            UserId(1),
+            "google_health",
+            "2026-12-07",
+            18,
+            25,
+            10,
+            45,
+            150.0,
+            Some(&ex_json),
+            1_700_000_000_000,
+        )
+        .await
+        .unwrap();
+        let summary = crate::db::recompute_daily_summary(&db, UserId(1), "2026-12-07")
+            .await
+            .unwrap();
+        assert_eq!(summary.light_minutes, Some(18));
+        assert_eq!(summary.moderate_minutes, Some(25));
+        assert_eq!(summary.vigorous_minutes, Some(10));
+        assert_eq!(summary.active_zone_minutes, Some(45));
+        assert_eq!(summary.activity_calories_kcal, Some(150.0));
+        assert!(summary.exercises_summary.as_deref().unwrap().contains("Walking"));
+    }
 }
