@@ -35,7 +35,7 @@ import { CalorieBarChart, ProgressRing, Sparkline } from "@/components/DataViz";
 type TabKey = "beranda" | "perangkat" | "kanal" | "target" | "akun";
 
 const STORAGE_KEY = "blanchealth_auth_id";
-const THEME_KEY = "blanchealth_theme";
+const THEME_KEY = "blanchealth_theme_v2";
 const ONBOARDED_KEY = "blanchealth_onboarded";
 
 const DEMO_MEALS = [
@@ -166,6 +166,8 @@ export default function DashboardClient() {
     if (savedTheme === "dark" || savedTheme === "light") {
       setTheme(savedTheme);
       document.documentElement.setAttribute("data-theme", savedTheme);
+    } else {
+      document.documentElement.setAttribute("data-theme", "light");
     }
     const savedAuth = window.localStorage.getItem(STORAGE_KEY);
     if (savedAuth) {

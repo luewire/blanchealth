@@ -47,17 +47,17 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #f8f8f7;
+  --bg-canvas: #f1f1f1;
   --bg-surface: #ffffff;
-  --bg-subtle: #f1f1ef;
-  --border-subtle: #e2e2df;
+  --bg-subtle: #e7e7e5;
+  --border-subtle: #dcdcd9;
   --fg-primary: #111110;
   --fg-secondary: #3f3f3c;
-  --fg-muted: #666662;
+  --fg-muted: #5c5c58;
 
   --accent-main: #111110;
   --accent-deep: #2a2a28;
-  --accent-tint: #eaeae7;
+  --accent-tint: #e2e2df;
   --accent-on-solid: #ffffff;
 
   --status-success: #14532d;
