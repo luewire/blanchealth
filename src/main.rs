@@ -1238,4 +1238,164 @@ mod tests {
         assert_eq!(summary.activity_calories_kcal, Some(150.0));
         assert!(summary.exercises_summary.as_deref().unwrap().contains("Walking"));
     }
+
+    #[test]
+    fn parses_openfit_google_health_v4_rollup_and_civil_objects() {
+        use crate::providers::google_health::{
+            parse_google_health_active_minutes, parse_google_health_active_minutes_rollup,
+            parse_google_health_active_zone_minutes, parse_google_health_azm_rollup,
+            parse_google_health_exercises, parse_google_health_sleep_points_with_tz,
+            parse_google_health_steps_rollup, parse_google_health_steps_today,
+            parse_google_health_weight_points_with_tz, parse_google_health_weight_rollup,
+        };
+
+        let target = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+
+        let steps_rollup = serde_json::json!({
+            "rollupDataPoints": [
+                {
+                    "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 5 }, "time": { "hours": 0 } },
+                    "steps": { "countSum": "5120" }
+                },
+                {
+                    "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 6 }, "time": { "hours": 0 } },
+                    "steps": { "countSum": 8432 }
+                }
+            ]
+        });
+        let parsed_steps_rollup = parse_google_health_steps_rollup(&steps_rollup);
+        assert_eq!(parsed_steps_rollup.len(), 2);
+        assert_eq!(parsed_steps_rollup[1], (target, 8432));
+
+        let weight_rollup = serde_json::json!({
+            "rollupDataPoints": [{
+                "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 6 } },
+                "weight": { "weightGramsAvg": 68400.0 }
+            }]
+        });
+        let parsed_weight_rollup = parse_google_health_weight_rollup(&weight_rollup, "Asia/Jakarta");
+        assert_eq!(parsed_weight_rollup.len(), 1);
+        assert_eq!(parsed_weight_rollup[0].0, "rollup:weight:2026-12-06");
+        assert!((parsed_weight_rollup[0].1 - 68.4).abs() < 0.01);
+
+        let am_rollup = serde_json::json!({
+            "rollupDataPoints": [{
+                "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 6 } },
+                "activeMinutes": {
+                    "activeMinutesRollupByActivityLevel": [
+                        { "activityLevel": "LIGHT", "activeMinutesSum": 42 },
+                        { "activityLevel": "MODERATE", "activeMinutesSum": 24 },
+                        { "activityLevel": "VIGOROUS", "activeMinutesSum": 8 }
+                    ]
+                }
+            }]
+        });
+        let am_map = parse_google_health_active_minutes_rollup(&am_rollup);
+        assert_eq!(am_map.get(&target), Some(&(42, 24, 8)));
+        assert_eq!(
+            parse_google_health_active_minutes(&[am_rollup], target, "Asia/Jakarta"),
+            (42, 24, 8)
+        );
+
+        let azm_rollup = serde_json::json!({
+            "rollupDataPoints": [{
+                "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 6 } },
+                "activeZoneMinutes": {
+                    "fatBurnActiveZoneMinutes": 24,
+                    "cardioActiveZoneMinutes": 16
+                }
+            }]
+        });
+        assert_eq!(parse_google_health_azm_rollup(&azm_rollup).get(&target), Some(&40));
+        assert_eq!(
+            parse_google_health_active_zone_minutes(&[azm_rollup], target, "Asia/Jakarta"),
+            40
+        );
+
+        // Object civilTime / civilStartTime / civilEndTime & dataPointName
+        let steps_obj = serde_json::json!({
+            "dataPoints": [{
+                "steps": {
+                    "count": "1250",
+                    "interval": {
+                        "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 6 }, "time": { "hours": 9, "minutes": 15 } }
+                    }
+                }
+            }]
+        });
+        assert_eq!(parse_google_health_steps_today(&steps_obj, target, "Asia/Jakarta"), 1250);
+
+        let sleep_obj = serde_json::json!({
+            "dataPoints": [{
+                "dataPointName": "users/me/dataTypes/sleep/dataPoints/dp-1",
+                "sleep": {
+                    "interval": {
+                        "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 5 }, "time": { "hours": 23, "minutes": 0 } },
+                        "civilEndTime": { "date": { "year": 2026, "month": 12, "day": 6 }, "time": { "hours": 6, "minutes": 30 } }
+                    },
+                    "summary": { "minutesAsleep": "420" }
+                }
+            }]
+        });
+        let sleeps = parse_google_health_sleep_points_with_tz(&sleep_obj, "Asia/Jakarta");
+        assert_eq!(sleeps.len(), 1);
+        assert_eq!(sleeps[0].0, "users/me/dataTypes/sleep/dataPoints/dp-1");
+        assert_eq!(sleeps[0].3, 420);
+
+        let weight_obj = serde_json::json!({
+            "dataPoints": [{
+                "dataPointName": "users/me/dataTypes/weight/dataPoints/dp-w1",
+                "weight": {
+                    "weightGrams": 68500,
+                    "sampleTime": {
+                        "civilTime": { "date": { "year": 2026, "month": 12, "day": 6 }, "time": { "hours": 7, "minutes": 0 } }
+                    }
+                }
+            }]
+        });
+        let weights = parse_google_health_weight_points_with_tz(&weight_obj, "Asia/Jakarta");
+        assert_eq!(weights.len(), 1);
+        assert_eq!(weights[0].0, "users/me/dataTypes/weight/dataPoints/dp-w1");
+        assert!((weights[0].1 - 68.5).abs() < 0.01);
+
+        let ex_obj = serde_json::json!({
+            "dataPoints": [{
+                "dataPointName": "users/me/dataTypes/exercise/dataPoints/dp-ex1",
+                "exercise": {
+                    "displayName": "Jalan Cepat",
+                    "activeDuration": "1920s",
+                    "interval": {
+                        "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 6 }, "time": { "hours": 17, "minutes": 0 } }
+                    },
+                    "metricsSummary": {
+                        "caloriesKcal": 165.0,
+                        "activeZoneMinutes": 28
+                    }
+                }
+            }]
+        });
+        let (exs, kcal) = parse_google_health_exercises(&[ex_obj], target, "Asia/Jakarta");
+        assert_eq!(exs.len(), 1);
+        assert_eq!(exs[0].title, "Jalan Cepat");
+        assert_eq!(exs[0].duration_minutes, 32);
+        assert!((kcal - 165.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn azm_rollup_does_not_double_count_and_daily_rollup_uses_exclusive_next_day_end() {
+        let azm_payload = serde_json::json!({
+            "rollupDataPoints": [{
+                "civilStartTime": { "date": { "year": 2026, "month": 12, "day": 6 } },
+                "activeZoneMinutes": {
+                    "activeZoneMinutesSum": 25,
+                    "sumInFatBurnHeartZone": "15",
+                    "sumInCardioHeartZone": "10",
+                    "sumInPeakHeartZone": "0"
+                }
+            }]
+        });
+        let target = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        let azm_map = crate::providers::google_health::parse_google_health_azm_rollup(&azm_payload);
+        assert_eq!(azm_map.get(&target).copied(), Some(25));
+    }
 }

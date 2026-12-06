@@ -1,5 +1,7 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use anyhow::{Context, Result, anyhow};
-use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
 use sqlx::SqlitePool;
@@ -37,54 +39,131 @@ impl<'a> WearableProvider for GoogleHealthProvider<'a> {
     ) -> BoxFuture<'b, Result<FetchPage>> {
         Box::pin(async move {
             let now_utc = Utc::now();
+            let today_local = local_date_for_tz(now_utc, tz_name);
+            let tomorrow_str = (today_local + Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string();
             match metric {
                 Metric::Weight => {
-                    let since_date = (local_date_for_tz(now_utc, tz_name) - Duration::days(30))
+                    let since_date = (today_local - Duration::days(30))
                         .format("%Y-%m-%d")
                         .to_string();
-                    let pages = fetch_google_health_pages_with_fallback(
+                    let openfit_filter = format!(
+                        "weight.sample_time.civil_time >= \"{since_date}\" AND weight.sample_time.civil_time < \"{tomorrow_str}\""
+                    );
+                    let legacy_filter = format!(
+                        "weight.sample_time.civil_time >= \"{since_date}T00:00:00\""
+                    );
+                    let pages = fetch_google_health_reconcile_or_list(
                         self.http,
                         access_token,
-                        "https://health.googleapis.com/v4/users/me/dataTypes/weight/dataPoints",
-                        Some(&format!(
-                            "weight.sample_time.civil_time >= \"{since_date}T00:00:00\""
-                        )),
+                        "weight",
+                        Some("all-sources"),
+                        &[&openfit_filter, &legacy_filter],
                         100,
                         10,
                     )
-                    .await?;
+                    .await;
                     let mut records = Vec::new();
                     let mut next_cursor = None;
-                    for payload in pages {
-                        let raw = serde_json::to_string(&payload).ok();
-                        next_cursor = payload
-                            .get("nextPageToken")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned);
-                        for (id, kg, recorded_at) in
-                            parse_google_health_weight_points_with_tz(&payload, tz_name)
+                    if let Ok(pages) = pages {
+                        for payload in pages {
+                            let raw = serde_json::to_string(&payload).ok();
+                            next_cursor = payload
+                                .get("nextPageToken")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_owned);
+                            for (id, kg, recorded_at) in
+                                parse_google_health_weight_points_with_tz(&payload, tz_name)
+                            {
+                                records.push(CanonicalRecord::Weight {
+                                    source_id: Some(id),
+                                    weight_kg: kg,
+                                    recorded_at,
+                                    raw_json: raw.clone(),
+                                });
+                            }
+                        }
+                    } else if let Err(err) = pages {
+                        if is_unauthorized_error(&err) {
+                            return Err(err);
+                        }
+                        log::warn!("Google Health weight dataPoints failed, trying dailyRollUp: {err}");
+                    }
+                    if records.is_empty() {
+                        let start_date = today_local - Duration::days(30);
+                        match fetch_google_health_daily_rollup(
+                            self.http,
+                            access_token,
+                            "weight",
+                            start_date,
+                            today_local,
+                        )
+                        .await
                         {
-                            records.push(CanonicalRecord::Weight {
-                                source_id: Some(id),
-                                weight_kg: kg,
-                                recorded_at,
-                                raw_json: raw.clone(),
-                            });
+                            Ok(payload) => {
+                                let raw = serde_json::to_string(&payload).ok();
+                                for (id, kg, recorded_at) in
+                                    parse_google_health_weight_rollup(&payload, tz_name)
+                                {
+                                    records.push(CanonicalRecord::Weight {
+                                        source_id: Some(id),
+                                        weight_kg: kg,
+                                        recorded_at,
+                                        raw_json: raw.clone(),
+                                    });
+                                }
+                            }
+                            Err(err) if is_unauthorized_error(&err) => return Err(err),
+                            Err(err) => {
+                                log::warn!("Google Health weight dailyRollUp failed: {err}");
+                            }
                         }
                     }
                     Ok(FetchPage { records, next_cursor })
                 }
                 Metric::Sleep => {
+                    let since_date = (today_local - Duration::days(13))
+                        .format("%Y-%m-%d")
+                        .to_string();
                     let since_utc = (now_utc - Duration::days(14)).to_rfc3339();
-                    let pages = fetch_google_health_pages_with_fallback(
+                    let openfit_filter = format!(
+                        "sleep.interval.civil_end_time >= \"{since_date}\" AND sleep.interval.civil_end_time < \"{tomorrow_str}\""
+                    );
+                    let legacy_filter = format!("sleep.interval.end_time >= \"{since_utc}\"");
+                    let pages = match fetch_google_health_reconcile_or_list(
                         self.http,
                         access_token,
-                        "https://health.googleapis.com/v4/users/me/dataTypes/sleep/dataPoints",
-                        Some(&format!("sleep.interval.end_time >= \"{since_utc}\"")),
-                        100,
+                        "sleep",
+                        Some("google-wearables"),
+                        &[&openfit_filter, &legacy_filter],
+                        25,
                         10,
                     )
-                    .await?;
+                    .await
+                    {
+                        Ok(p) if p.iter().any(|page| {
+                            page.get("dataPoints")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|a| !a.is_empty())
+                        }) => p,
+                        Ok(_) => {
+                            // Fallback ke all-sources jika google-wearables kosong
+                            fetch_google_health_reconcile_or_list(
+                                self.http,
+                                access_token,
+                                "sleep",
+                                Some("all-sources"),
+                                &[&openfit_filter, &legacy_filter],
+                                25,
+                                10,
+                            )
+                            .await
+                            .unwrap_or_default()
+                        }
+                        Err(err) if is_unauthorized_error(&err) => return Err(err),
+                        Err(err) => return Err(err),
+                    };
                     let mut records = Vec::new();
                     let mut next_cursor = None;
                     for payload in pages {
@@ -108,49 +187,103 @@ impl<'a> WearableProvider for GoogleHealthProvider<'a> {
                     Ok(FetchPage { records, next_cursor })
                 }
                 Metric::Steps => {
-                    let (today_local, start_ms, end_ms) = day_bounds_for_tz(now_utc, tz_name)?;
-                    let today_str = today_local.format("%Y-%m-%d").to_string();
-                    let tomorrow_str = (today_local + Duration::days(1))
-                        .format("%Y-%m-%d")
-                        .to_string();
-                    let start_utc = Utc
-                        .timestamp_millis_opt(start_ms)
-                        .single()
-                        .unwrap_or(now_utc)
-                        .to_rfc3339();
-                    let end_utc = Utc
-                        .timestamp_millis_opt(end_ms)
-                        .single()
-                        .unwrap_or(now_utc)
-                        .to_rfc3339();
-                    let civil_filter = format!(
-                        "steps.interval.civil_start_time >= \"{today_str}T00:00:00\" AND steps.interval.civil_start_time < \"{tomorrow_str}T00:00:00\""
-                    );
-                    let physical_filter = format!(
-                        "steps.interval.start_time >= \"{start_utc}\" AND steps.interval.start_time < \"{end_utc}\""
-                    );
-                    let pages = fetch_google_health_pages_with_candidates(
+                    let trend_start = today_local - Duration::days(13);
+                    let mut records = Vec::new();
+                    match fetch_google_health_daily_rollup(
                         self.http,
                         access_token,
-                        "https://health.googleapis.com/v4/users/me/dataTypes/steps/dataPoints",
-                        &[&civil_filter, &physical_filter],
+                        "steps",
+                        trend_start,
+                        today_local,
+                    )
+                    .await
+                    {
+                        Ok(payload) => {
+                            let raw = serde_json::to_string(&payload).ok();
+                            for (date, steps) in parse_google_health_steps_rollup(&payload) {
+                                let d_str = date.format("%Y-%m-%d").to_string();
+                                records.push(CanonicalRecord::Steps {
+                                    source_id: d_str.clone(),
+                                    local_date: d_str,
+                                    steps,
+                                    raw_json: raw.clone(),
+                                });
+                            }
+                        }
+                        Err(err) if is_unauthorized_error(&err) => return Err(err),
+                        Err(err) => {
+                            log::warn!("Google Health steps dailyRollUp failed, falling back to dataPoints: {err}");
+                        }
+                    }
+
+                    if records.is_empty() {
+                        let (_, start_ms, end_ms) = day_bounds_for_tz(now_utc, tz_name)?;
+                        let today_str = today_local.format("%Y-%m-%d").to_string();
+                        let start_utc = Utc
+                            .timestamp_millis_opt(start_ms)
+                            .single()
+                            .unwrap_or(now_utc)
+                            .to_rfc3339();
+                        let end_utc = Utc
+                            .timestamp_millis_opt(end_ms)
+                            .single()
+                            .unwrap_or(now_utc)
+                            .to_rfc3339();
+                        let openfit_filter = format!(
+                            "steps.interval.civil_start_time >= \"{today_str}\" AND steps.interval.civil_start_time < \"{tomorrow_str}\""
+                        );
+                        let civil_filter = format!(
+                            "steps.interval.civil_start_time >= \"{today_str}T00:00:00\" AND steps.interval.civil_start_time < \"{tomorrow_str}T00:00:00\""
+                        );
+                        let physical_filter = format!(
+                            "steps.interval.start_time >= \"{start_utc}\" AND steps.interval.start_time < \"{end_utc}\""
+                        );
+                    let pages = match fetch_google_health_reconcile_or_list(
+                        self.http,
+                        access_token,
+                        "steps",
+                        Some("google-wearables"),
+                        &[&openfit_filter, &civil_filter, &physical_filter],
                         1000,
                         20,
                     )
-                    .await?;
-                    let mut total_steps = 0_i64;
-                    let mut last_raw = None;
-                    for payload in &pages {
-                        total_steps += parse_google_health_steps_today(payload, today_local, tz_name);
-                        last_raw = serde_json::to_string(payload).ok();
-                    }
-                    Ok(FetchPage {
-                        records: vec![CanonicalRecord::Steps {
+                    .await
+                    {
+                        Ok(p) if p.iter().any(|page| {
+                            page.get("dataPoints")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|a| !a.is_empty())
+                        }) => p,
+                        Ok(_) => fetch_google_health_reconcile_or_list(
+                            self.http,
+                            access_token,
+                            "steps",
+                            Some("all-sources"),
+                            &[&openfit_filter, &civil_filter, &physical_filter],
+                            1000,
+                            20,
+                        )
+                        .await
+                        .unwrap_or_default(),
+                        Err(err) if is_unauthorized_error(&err) => return Err(err),
+                        Err(err) => return Err(err),
+                    };
+                        let mut total_steps = 0_i64;
+                        let mut last_raw = None;
+                        for payload in &pages {
+                            total_steps +=
+                                parse_google_health_steps_today(payload, today_local, tz_name);
+                            last_raw = serde_json::to_string(payload).ok();
+                        }
+                        records.push(CanonicalRecord::Steps {
                             source_id: today_str.clone(),
                             local_date: today_str,
                             steps: total_steps,
                             raw_json: last_raw,
-                        }],
+                        });
+                    }
+                    Ok(FetchPage {
+                        records,
                         next_cursor: None,
                     })
                 }
@@ -401,9 +534,52 @@ fn parse_utc_offset(raw: &str) -> Option<FixedOffset> {
     None
 }
 
-fn parse_google_timestamp_ms(
+fn parse_civil_value(v: &serde_json::Value) -> Option<(NaiveDate, Option<NaiveTime>)> {
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+            return Some((dt.date_naive(), Some(dt.time())));
+        }
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
+            .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S"))
+        {
+            return Some((ndt.date(), Some(ndt.time())));
+        }
+        if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+            return Some((d, None));
+        }
+        return None;
+    }
+    let date_obj = v.get("date").unwrap_or(v);
+    let year = date_obj.get("year").and_then(json_i64)? as i32;
+    let month = date_obj.get("month").and_then(json_i64)? as u32;
+    let day = date_obj.get("day").and_then(json_i64)? as u32;
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let time_obj = v.get("time");
+    let time = time_obj.and_then(|t| {
+        let h = t.get("hours").and_then(json_i64)? as u32;
+        let m = t.get("minutes").and_then(json_i64).unwrap_or(0) as u32;
+        let s = t.get("seconds").and_then(json_i64).unwrap_or(0) as u32;
+        NaiveTime::from_hms_opt(h, m, s)
+    });
+    Some((date, time))
+}
+
+fn civil_date_from_value(v: &serde_json::Value) -> Option<NaiveDate> {
+    parse_civil_value(v).map(|(d, _)| d)
+}
+
+fn duration_seconds_from_value(v: &serde_json::Value) -> Option<f64> {
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim().trim_end_matches('s');
+        return trimmed.parse::<f64>().ok().filter(|n| n.is_finite());
+    }
+    v.as_f64().filter(|n| n.is_finite())
+}
+
+fn parse_google_timestamp_ms_val(
     rfc3339: Option<&str>,
-    civil: Option<&str>,
+    civil: Option<&serde_json::Value>,
     utc_offset: Option<&str>,
     tz: Tz,
 ) -> Option<i64> {
@@ -412,13 +588,15 @@ fn parse_google_timestamp_ms(
     {
         return Some(dt.timestamp_millis());
     }
-    let civil_str = civil?;
-    if let Ok(dt) = DateTime::parse_from_rfc3339(civil_str) {
+    let civil_val = civil?;
+    if let Some(s) = civil_val.as_str()
+        && let Ok(dt) = DateTime::parse_from_rfc3339(s)
+    {
         return Some(dt.timestamp_millis());
     }
-    let ndt = NaiveDateTime::parse_from_str(civil_str, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| NaiveDateTime::parse_from_str(civil_str, "%Y-%m-%dT%H:%M:%S"))
-        .ok()?;
+    let (date, time_opt) = parse_civil_value(civil_val)?;
+    let time = time_opt.unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).expect("00:00:00"));
+    let ndt = NaiveDateTime::new(date, time);
     if let Some(offset_str) = utc_offset
         && let Some(offset) = parse_utc_offset(offset_str)
         && let Some(dt) = offset.from_local_datetime(&ndt).earliest()
@@ -445,7 +623,12 @@ pub fn parse_google_health_weight_points_with_tz(
     };
     let tz = parse_tz(tz_name);
     for p in points {
-        let id = p.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let id = p
+            .get("dataPointName")
+            .or_else(|| p.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
         let weight = p
             .pointer("/weight/weightGrams")
             .and_then(json_f64)
@@ -464,17 +647,16 @@ pub fn parse_google_health_weight_points_with_tz(
             .or_else(|| p.pointer("/interval/startTime"))
             .or_else(|| p.pointer("/weight/interval/startTime"))
             .and_then(|v| v.as_str());
-        let civil_str = p
+        let civil_val = p
             .pointer("/weight/sampleTime/civilTime")
-            .or_else(|| p.pointer("/sampleTime/civilTime"))
-            .and_then(|v| v.as_str());
+            .or_else(|| p.pointer("/sampleTime/civilTime"));
         let offset_str = p
             .pointer("/weight/sampleTime/utcOffset")
             .or_else(|| p.pointer("/sampleTime/utcOffset"))
             .and_then(|v| v.as_str());
         if let (Some(kg), Some(recorded_at)) = (
             weight,
-            parse_google_timestamp_ms(physical_str, civil_str, offset_str, tz),
+            parse_google_timestamp_ms_val(physical_str, civil_val, offset_str, tz),
         ) && !id.is_empty()
         {
             out.push((id, kg, recorded_at));
@@ -498,7 +680,12 @@ pub fn parse_google_health_sleep_points_with_tz(
     };
     let tz = parse_tz(tz_name);
     for p in points {
-        let id = p.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let id = p
+            .get("dataPointName")
+            .or_else(|| p.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
         let start_str = p
             .pointer("/sleep/interval/startTime")
             .or_else(|| p.pointer("/interval/startTime"))
@@ -509,12 +696,10 @@ pub fn parse_google_health_sleep_points_with_tz(
             .and_then(|v| v.as_str());
         let civil_start = p
             .pointer("/sleep/interval/civilStartTime")
-            .or_else(|| p.pointer("/interval/civilStartTime"))
-            .and_then(|v| v.as_str());
+            .or_else(|| p.pointer("/interval/civilStartTime"));
         let civil_end = p
             .pointer("/sleep/interval/civilEndTime")
-            .or_else(|| p.pointer("/interval/civilEndTime"))
-            .and_then(|v| v.as_str());
+            .or_else(|| p.pointer("/interval/civilEndTime"));
         let start_offset = p
             .pointer("/sleep/interval/startUtcOffset")
             .or_else(|| p.pointer("/interval/startUtcOffset"))
@@ -525,8 +710,8 @@ pub fn parse_google_health_sleep_points_with_tz(
             .and_then(|v| v.as_str());
 
         if let (Some(start_ms), Some(end_ms)) = (
-            parse_google_timestamp_ms(start_str, civil_start, start_offset, tz),
-            parse_google_timestamp_ms(end_str, civil_end, end_offset, tz),
+            parse_google_timestamp_ms_val(start_str, civil_start, start_offset, tz),
+            parse_google_timestamp_ms_val(end_str, civil_end, end_offset, tz),
         ) && !id.is_empty()
         {
             let summary_mins = p
@@ -554,16 +739,15 @@ pub fn parse_google_health_steps_today(
         return 0;
     };
     let tz = parse_tz(tz_name);
-    let today_prefix = today_local.format("%Y-%m-%d").to_string();
     let mut total = 0_i64;
     for p in points {
         let count = p.pointer("/steps/count").and_then(json_i64).unwrap_or(0);
-        if let Some(civil) = p
+        if let Some(civil_val) = p
             .pointer("/steps/interval/civilStartTime")
             .or_else(|| p.pointer("/interval/civilStartTime"))
-            .and_then(|v| v.as_str())
+            && let Some(d) = civil_date_from_value(civil_val)
         {
-            if civil.starts_with(&today_prefix) {
+            if d == today_local {
                 total += count;
             }
             continue;
@@ -582,21 +766,222 @@ pub fn parse_google_health_steps_today(
     total
 }
 
-async fn fetch_google_health_pages_with_fallback(
+pub fn parse_google_health_steps_rollup(payload: &serde_json::Value) -> Vec<(NaiveDate, i64)> {
+    let Some(points) = payload.get("rollupDataPoints").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for p in points {
+        let Some(date) = p.get("civilStartTime").and_then(civil_date_from_value) else {
+            continue;
+        };
+        if let Some(count) = p.pointer("/steps/countSum").and_then(json_i64) {
+            out.push((date, count));
+        }
+    }
+    out
+}
+
+pub fn parse_google_health_weight_rollup(
+    payload: &serde_json::Value,
+    tz_name: &str,
+) -> Vec<(String, f64, i64)> {
+    let Some(points) = payload.get("rollupDataPoints").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let tz = parse_tz(tz_name);
+    let mut out = Vec::new();
+    for p in points {
+        let Some(date) = p.get("civilStartTime").and_then(civil_date_from_value) else {
+            continue;
+        };
+        let Some(grams) = p.pointer("/weight/weightGramsAvg").and_then(json_f64) else {
+            continue;
+        };
+        let kg = grams / 1000.0;
+        let ndt = NaiveDateTime::new(
+            date,
+            NaiveTime::from_hms_opt(12, 0, 0).expect("12:00:00"),
+        );
+        let recorded_at = tz
+            .from_local_datetime(&ndt)
+            .earliest()
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or_else(|| Utc::now().timestamp_millis());
+        let id = format!("rollup:weight:{}", date.format("%Y-%m-%d"));
+        out.push((id, kg, recorded_at));
+    }
+    out
+}
+
+pub fn parse_google_health_active_minutes_rollup(
+    payload: &serde_json::Value,
+) -> BTreeMap<NaiveDate, (i64, i64, i64)> {
+    let mut map = BTreeMap::new();
+    let Some(points) = payload.get("rollupDataPoints").and_then(|v| v.as_array()) else {
+        return map;
+    };
+    for p in points {
+        let Some(date) = p.get("civilStartTime").and_then(civil_date_from_value) else {
+            continue;
+        };
+        let Some(levels) = p
+            .pointer("/activeMinutes/activeMinutesRollupByActivityLevel")
+            .and_then(|v| v.as_array())
+        else {
+            continue;
+        };
+        let mut light = 0_i64;
+        let mut moderate = 0_i64;
+        let mut vigorous = 0_i64;
+        for lv in levels {
+            let name = lv
+                .get("activityLevel")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let mins = lv
+                .get("activeMinutesSum")
+                .and_then(json_f64)
+                .map(|v| v.round() as i64)
+                .unwrap_or(0);
+            if mins <= 0 {
+                continue;
+            }
+            if name.contains("VIGOROUS") || name.contains("PEAK") || name.contains("CARDIO") {
+                vigorous += mins;
+            } else if name.contains("MODERATE") || name.contains("FAT_BURN") {
+                moderate += mins;
+            } else {
+                light += mins;
+            }
+        }
+        map.insert(date, (light, moderate, vigorous));
+    }
+    map
+}
+
+pub fn parse_google_health_azm_rollup(payload: &serde_json::Value) -> BTreeMap<NaiveDate, i64> {
+    let mut map = BTreeMap::new();
+    let Some(points) = payload.get("rollupDataPoints").and_then(|v| v.as_array()) else {
+        return map;
+    };
+    for p in points {
+        let Some(date) = p.get("civilStartTime").and_then(civil_date_from_value) else {
+            continue;
+        };
+        let Some(obj) = p.get("activeZoneMinutes").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let zone_keys = [
+            "sumInFatBurnHeartZone",
+            "sumInCardioHeartZone",
+            "sumInPeakHeartZone",
+        ];
+        let has_zone_keys = zone_keys.iter().any(|k| obj.contains_key(*k));
+        let total: i64 = if has_zone_keys {
+            zone_keys
+                .iter()
+                .filter_map(|k| obj.get(*k).and_then(json_f64))
+                .map(|v| v.round() as i64)
+                .sum()
+        } else if let Some(sum) = obj.get("activeZoneMinutesSum").and_then(json_f64) {
+            sum.round() as i64
+        } else {
+            obj.values()
+                .filter_map(json_f64)
+                .map(|v| v.round() as i64)
+                .sum()
+        };
+        map.insert(date, total);
+    }
+    map
+}
+
+fn is_unauthorized_error(err: &anyhow::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains(" 401 ") || msg.contains("401 Unauthorized")
+}
+
+fn civil_datetime_json(date: NaiveDate, end_of_day: bool) -> serde_json::Value {
+    use chrono::Datelike;
+    serde_json::json!({
+        "date": {
+            "year": date.year(),
+            "month": date.month(),
+            "day": date.day()
+        },
+        "time": if end_of_day {
+            serde_json::json!({ "hours": 23, "minutes": 59, "seconds": 59, "nanos": 0 })
+        } else {
+            serde_json::json!({ "hours": 0, "minutes": 0, "seconds": 0, "nanos": 0 })
+        }
+    })
+}
+
+async fn fetch_google_health_daily_rollup(
     http: &reqwest::Client,
     token: &str,
-    base_url: &str,
-    filter: Option<&str>,
+    data_type: &str,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+) -> Result<serde_json::Value> {
+    let url = format!(
+        "https://health.googleapis.com/v4/users/me/dataTypes/{data_type}/dataPoints:dailyRollUp"
+    );
+    let body = serde_json::json!({
+        "range": {
+            "start": civil_datetime_json(start_date, false),
+            "end": civil_datetime_json(end_date + Duration::days(1), false)
+        },
+        "windowSizeDays": 1
+    });
+    post_google_health_json(http, token, &url, &body).await
+}
+
+async fn fetch_google_health_reconcile_or_list(
+    http: &reqwest::Client,
+    token: &str,
+    data_type: &str,
+    data_source_family: Option<&str>,
+    filters: &[&str],
     page_size: usize,
     max_pages: usize,
 ) -> Result<Vec<serde_json::Value>> {
-    match filter {
-        Some(f) => {
-            fetch_google_health_pages_with_candidates(http, token, base_url, &[f], page_size, max_pages)
-                .await
+    if let Some(family) = data_source_family {
+        let reconcile_url = format!(
+            "https://health.googleapis.com/v4/users/me/dataTypes/{data_type}/dataPoints:reconcile"
+        );
+        let family_param = format!("users/me/dataSourceFamilies/{family}");
+        for &f in filters {
+            match fetch_google_health_pages_with_family(
+                http,
+                token,
+                &reconcile_url,
+                Some(&family_param),
+                Some(f),
+                page_size,
+                max_pages,
+            )
+            .await
+            {
+                Ok(pages) => return Ok(pages),
+                Err(err) if is_unauthorized_error(&err) => return Err(err),
+                Err(err) if err.to_string().contains(" 400 ") || err.to_string().contains(" 404 ") => {
+                    log::warn!(
+                        "Google Health reconcile rejected `{f}` on {data_type}: {err}"
+                    );
+                }
+                Err(err) => return Err(err),
+            }
         }
-        None => fetch_google_health_pages(http, token, base_url, None, page_size, max_pages).await,
     }
+
+    let list_url = format!(
+        "https://health.googleapis.com/v4/users/me/dataTypes/{data_type}/dataPoints"
+    );
+    fetch_google_health_pages_with_candidates(http, token, &list_url, filters, page_size, max_pages)
+        .await
 }
 
 async fn fetch_google_health_pages_with_candidates(
@@ -607,24 +992,38 @@ async fn fetch_google_health_pages_with_candidates(
     page_size: usize,
     max_pages: usize,
 ) -> Result<Vec<serde_json::Value>> {
+    let mut last_err = None;
     for &f in filters {
-        match fetch_google_health_pages(http, token, base_url, Some(f), page_size, max_pages).await {
+        match fetch_google_health_pages_with_family(
+            http,
+            token,
+            base_url,
+            None,
+            Some(f),
+            page_size,
+            max_pages,
+        )
+        .await
+        {
             Ok(pages) => return Ok(pages),
+            Err(err) if is_unauthorized_error(&err) => return Err(err),
             Err(err) if err.to_string().contains(" 400 ") => {
                 log::warn!(
                     "Google Health API rejected filter `{f}` for {base_url}; trying next fallback: {err}"
                 );
+                last_err = Some(err);
             }
             Err(err) => return Err(err),
         }
     }
-    fetch_google_health_pages(http, token, base_url, None, page_size, max_pages).await
+    Err(last_err.unwrap_or_else(|| anyhow!("No valid Google Health filter succeeded for {base_url}")))
 }
 
-async fn fetch_google_health_pages(
+async fn fetch_google_health_pages_with_family(
     http: &reqwest::Client,
     token: &str,
     base_url: &str,
+    data_source_family: Option<&str>,
     filter: Option<&str>,
     page_size: usize,
     max_pages: usize,
@@ -636,6 +1035,9 @@ async fn fetch_google_health_pages(
         {
             let mut pairs = url.query_pairs_mut();
             pairs.append_pair("pageSize", &page_size.to_string());
+            if let Some(fam) = data_source_family {
+                pairs.append_pair("dataSourceFamily", fam);
+            }
             if let Some(f) = filter {
                 pairs.append_pair("filter", f);
             }
@@ -663,13 +1065,58 @@ async fn fetch_google_health_json(
     token: &str,
     url: &str,
 ) -> Result<serde_json::Value> {
-    let resp = http.get(url).bearer_auth(token).send().await?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("Google Health API {url} returned {status}: {body}"));
+    for attempt in 0..3 {
+        let resp = http.get(url).bearer_auth(token).send().await?;
+        if resp.status().as_u16() == 429 && attempt < 2 {
+            let delay_ms = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(|s| (s * 1000).min(15_000))
+                .unwrap_or(1_100 * (1 << attempt));
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            continue;
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("Google Health API {url} returned {status}: {body}"));
+        }
+        return Ok(resp.json().await?);
     }
-    Ok(resp.json().await?)
+    Err(anyhow!("Google Health API {url} rate-limited (429)"))
+}
+
+async fn post_google_health_json(
+    http: &reqwest::Client,
+    token: &str,
+    url: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    for attempt in 0..3 {
+        let resp = http.post(url).bearer_auth(token).json(body).send().await?;
+        if resp.status().as_u16() == 429 && attempt < 2 {
+            let delay_ms = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(|s| (s * 1000).min(15_000))
+                .unwrap_or(1_100 * (1 << attempt));
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            continue;
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(anyhow!(
+                "Google Health API {url} returned {status}: {err_body}"
+            ));
+        }
+        return Ok(resp.json().await?);
+    }
+    Err(anyhow!("Google Health API {url} rate-limited (429)"))
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -691,17 +1138,22 @@ pub fn parse_google_health_active_minutes(
     let mut vigorous = 0_i64;
 
     for payload in pages {
+        if let Some((l, m, v)) = parse_google_health_active_minutes_rollup(payload).get(&target_date)
+        {
+            light += l;
+            moderate += m;
+            vigorous += v;
+        }
         let Some(points) = payload.get("dataPoints").and_then(|v| v.as_array()) else {
             continue;
         };
         for p in points {
-            let start_ms = parse_google_timestamp_ms(
+            let start_ms = parse_google_timestamp_ms_val(
                 p.pointer("/activeMinutes/interval/startTime")
                     .or_else(|| p.pointer("/interval/startTime"))
                     .and_then(|v| v.as_str()),
                 p.pointer("/activeMinutes/interval/civilStartTime")
-                    .or_else(|| p.pointer("/interval/civilStartTime"))
-                    .and_then(|v| v.as_str()),
+                    .or_else(|| p.pointer("/interval/civilStartTime")),
                 p.pointer("/activeMinutes/interval/utcOffset")
                     .or_else(|| p.pointer("/interval/utcOffset"))
                     .and_then(|v| v.as_str()),
@@ -727,13 +1179,12 @@ pub fn parse_google_health_active_minutes(
                 .and_then(json_f64)
                 .map(|v| v.round() as i64)
                 .unwrap_or_else(|| {
-                    let end_ms = parse_google_timestamp_ms(
+                    let end_ms = parse_google_timestamp_ms_val(
                         p.pointer("/activeMinutes/interval/endTime")
                             .or_else(|| p.pointer("/interval/endTime"))
                             .and_then(|v| v.as_str()),
                         p.pointer("/activeMinutes/interval/civilEndTime")
-                            .or_else(|| p.pointer("/interval/civilEndTime"))
-                            .and_then(|v| v.as_str()),
+                            .or_else(|| p.pointer("/interval/civilEndTime")),
                         p.pointer("/activeMinutes/interval/utcOffset")
                             .or_else(|| p.pointer("/interval/utcOffset"))
                             .and_then(|v| v.as_str()),
@@ -766,17 +1217,19 @@ pub fn parse_google_health_active_zone_minutes(
     let tz = parse_tz(tz_name);
     let mut total = 0_i64;
     for payload in pages {
+        if let Some(&azm) = parse_google_health_azm_rollup(payload).get(&target_date) {
+            total += azm;
+        }
         let Some(points) = payload.get("dataPoints").and_then(|v| v.as_array()) else {
             continue;
         };
         for p in points {
-            let start_ms = parse_google_timestamp_ms(
+            let start_ms = parse_google_timestamp_ms_val(
                 p.pointer("/activeZoneMinutes/interval/startTime")
                     .or_else(|| p.pointer("/interval/startTime"))
                     .and_then(|v| v.as_str()),
                 p.pointer("/activeZoneMinutes/interval/civilStartTime")
-                    .or_else(|| p.pointer("/interval/civilStartTime"))
-                    .and_then(|v| v.as_str()),
+                    .or_else(|| p.pointer("/interval/civilStartTime")),
                 p.pointer("/activeZoneMinutes/interval/utcOffset")
                     .or_else(|| p.pointer("/interval/utcOffset"))
                     .and_then(|v| v.as_str()),
@@ -818,13 +1271,12 @@ pub fn parse_google_health_exercises(
             continue;
         };
         for p in points {
-            let start_ms = parse_google_timestamp_ms(
+            let start_ms = parse_google_timestamp_ms_val(
                 p.pointer("/exercise/interval/startTime")
                     .or_else(|| p.pointer("/interval/startTime"))
                     .and_then(|v| v.as_str()),
                 p.pointer("/exercise/interval/civilStartTime")
-                    .or_else(|| p.pointer("/interval/civilStartTime"))
-                    .and_then(|v| v.as_str()),
+                    .or_else(|| p.pointer("/interval/civilStartTime")),
                 p.pointer("/exercise/interval/utcOffset")
                     .or_else(|| p.pointer("/interval/utcOffset"))
                     .and_then(|v| v.as_str()),
@@ -837,21 +1289,27 @@ pub fn parse_google_health_exercises(
             if dt.with_timezone(&tz).date_naive() != target_date {
                 continue;
             }
-            let end_ms = parse_google_timestamp_ms(
+            let end_ms = parse_google_timestamp_ms_val(
                 p.pointer("/exercise/interval/endTime")
                     .or_else(|| p.pointer("/interval/endTime"))
                     .and_then(|v| v.as_str()),
                 p.pointer("/exercise/interval/civilEndTime")
-                    .or_else(|| p.pointer("/interval/civilEndTime"))
-                    .and_then(|v| v.as_str()),
+                    .or_else(|| p.pointer("/interval/civilEndTime")),
                 p.pointer("/exercise/interval/utcOffset")
                     .or_else(|| p.pointer("/interval/utcOffset"))
                     .and_then(|v| v.as_str()),
                 tz,
             );
-            let duration_minutes = end_ms
-                .map(|e| ((e - ts) / 60_000).max(1))
-                .unwrap_or(0);
+            let active_dur_mins = p
+                .pointer("/exercise/activeDuration")
+                .and_then(duration_seconds_from_value)
+                .map(|secs| (secs / 60.0).round() as i64)
+                .filter(|&m| m > 0);
+            let duration_minutes = active_dur_mins.unwrap_or_else(|| {
+                end_ms
+                    .map(|e| ((e - ts) / 60_000).max(1))
+                    .unwrap_or(0)
+            });
             let raw_title = p
                 .pointer("/exercise/displayName")
                 .or_else(|| p.pointer("/exercise/exerciseType"))
@@ -906,93 +1364,186 @@ async fn sync_google_health_activity_intensity(
     user_id: UserId,
     tz_name: &str,
     now_ms: i64,
-) {
+) -> Result<()> {
     let today_local = local_date_for_tz(Utc::now(), tz_name);
-    let today_str = today_local.format("%Y-%m-%d").to_string();
-    let day_civil_filter = format!(
-        "active_minutes.interval.civil_start_time >= \"{today_str}T00:00:00\""
-    );
-    let azm_civil_filter = format!(
-        "active_zone_minutes.interval.civil_start_time >= \"{today_str}T00:00:00\""
-    );
-    let ex_civil_filter = format!(
-        "exercise.interval.civil_start_time >= \"{today_str}T00:00:00\""
-    );
+    let trend_start = today_local - Duration::days(6);
+    let since_str = trend_start.format("%Y-%m-%d").to_string();
+    let tomorrow_str = (today_local + Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
 
-    let (light, moderate, vigorous) = match fetch_google_health_pages_with_candidates(
+    // 1. Active Minutes: dailyRollUp primary, reconcile/dataPoints fallback
+    let mut am_by_date = match fetch_google_health_daily_rollup(
         http,
         token,
-        "https://health.googleapis.com/v4/users/me/dataTypes/active-minutes/dataPoints",
-        &[&day_civil_filter],
-        500,
-        3,
+        "active-minutes",
+        trend_start,
+        today_local,
     )
     .await
     {
-        Ok(pages) => parse_google_health_active_minutes(&pages, today_local, tz_name),
+        Ok(payload) => parse_google_health_active_minutes_rollup(&payload),
+        Err(err) if is_unauthorized_error(&err) => return Err(err),
         Err(err) => {
-            log::debug!("Google Health active-minutes fetch skipped/failed: {err}");
-            (0, 0, 0)
+            log::warn!("Google Health active-minutes dailyRollUp failed, falling back: {err}");
+            BTreeMap::new()
         }
     };
-
-    let azm = match fetch_google_health_pages_with_candidates(
-        http,
-        token,
-        "https://health.googleapis.com/v4/users/me/dataTypes/active-zone-minutes/dataPoints",
-        &[&azm_civil_filter],
-        500,
-        3,
-    )
-    .await
-    {
-        Ok(pages) => parse_google_health_active_zone_minutes(&pages, today_local, tz_name),
-        Err(err) => {
-            log::debug!("Google Health active-zone-minutes fetch skipped/failed: {err}");
-            moderate + vigorous * 2
+    if am_by_date.is_empty() {
+        let openfit_filter = format!(
+            "active_minutes.interval.civil_start_time >= \"{since_str}\" AND active_minutes.interval.civil_start_time < \"{tomorrow_str}\""
+        );
+        let legacy_filter = format!(
+            "active_minutes.interval.civil_start_time >= \"{since_str}T00:00:00\""
+        );
+        match fetch_google_health_reconcile_or_list(
+            http,
+            token,
+            "active-minutes",
+            Some("all-sources"),
+            &[&openfit_filter, &legacy_filter],
+            500,
+            5,
+        )
+        .await
+        {
+            Ok(pages) => {
+                for offset in 0..=6 {
+                    let d = trend_start + Duration::days(offset);
+                    let tuple = parse_google_health_active_minutes(&pages, d, tz_name);
+                    if tuple != (0, 0, 0) {
+                        am_by_date.insert(d, tuple);
+                    }
+                }
+            }
+            Err(err) if is_unauthorized_error(&err) => return Err(err),
+            Err(err) => {
+                log::warn!("Google Health active-minutes fallback failed: {err}");
+            }
         }
-    };
-
-    let (exercises, total_kcal) = match fetch_google_health_pages_with_candidates(
-        http,
-        token,
-        "https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints",
-        &[&ex_civil_filter],
-        25,
-        2,
-    )
-    .await
-    {
-        Ok(pages) => parse_google_health_exercises(&pages, today_local, tz_name),
-        Err(err) => {
-            log::debug!("Google Health exercise fetch skipped/failed: {err}");
-            (Vec::new(), 0.0)
-        }
-    };
-
-    let exercises_json = if exercises.is_empty() {
-        None
-    } else {
-        serde_json::to_string(&exercises).ok()
-    };
-
-    if let Err(err) = upsert_activity_intensity(
-        db,
-        user_id,
-        "google_health",
-        &today_str,
-        light,
-        moderate,
-        vigorous,
-        azm,
-        total_kcal,
-        exercises_json.as_deref(),
-        now_ms,
-    )
-    .await
-    {
-        log::warn!("upsert_activity_intensity failed for user {user_id}: {err:#}");
     }
+
+    // 2. Active Zone Minutes: dailyRollUp primary, reconcile/dataPoints fallback
+    let mut azm_by_date = match fetch_google_health_daily_rollup(
+        http,
+        token,
+        "active-zone-minutes",
+        trend_start,
+        today_local,
+    )
+    .await
+    {
+        Ok(payload) => parse_google_health_azm_rollup(&payload),
+        Err(err) if is_unauthorized_error(&err) => return Err(err),
+        Err(err) => {
+            log::warn!("Google Health active-zone-minutes dailyRollUp failed, falling back: {err}");
+            BTreeMap::new()
+        }
+    };
+    if azm_by_date.is_empty() {
+        let openfit_filter = format!(
+            "active_zone_minutes.interval.civil_start_time >= \"{since_str}\" AND active_zone_minutes.interval.civil_start_time < \"{tomorrow_str}\""
+        );
+        let legacy_filter = format!(
+            "active_zone_minutes.interval.civil_start_time >= \"{since_str}T00:00:00\""
+        );
+        match fetch_google_health_reconcile_or_list(
+            http,
+            token,
+            "active-zone-minutes",
+            Some("all-sources"),
+            &[&openfit_filter, &legacy_filter],
+            500,
+            5,
+        )
+        .await
+        {
+            Ok(pages) => {
+                for offset in 0..=6 {
+                    let d = trend_start + Duration::days(offset);
+                    let val = parse_google_health_active_zone_minutes(&pages, d, tz_name);
+                    if val > 0 {
+                        azm_by_date.insert(d, val);
+                    }
+                }
+            }
+            Err(err) if is_unauthorized_error(&err) => return Err(err),
+            Err(err) => {
+                log::warn!("Google Health active-zone-minutes fallback failed: {err}");
+            }
+        }
+    }
+
+    // 3. Exercises: dataPoints:reconcile primary, dataPoints fallback
+    let ex_openfit_filter = format!(
+        "exercise.interval.civil_start_time >= \"{since_str}\" AND exercise.interval.civil_start_time < \"{tomorrow_str}\""
+    );
+    let ex_legacy_filter = format!(
+        "exercise.interval.civil_start_time >= \"{since_str}T00:00:00\""
+    );
+    let ex_pages = match fetch_google_health_reconcile_or_list(
+        http,
+        token,
+        "exercise",
+        Some("all-sources"),
+        &[&ex_openfit_filter, &ex_legacy_filter],
+        25,
+        4,
+    )
+    .await
+    {
+        Ok(pages) => pages,
+        Err(err) if is_unauthorized_error(&err) => return Err(err),
+        Err(err) => {
+            log::warn!("Google Health exercise fetch skipped/failed: {err}");
+            Vec::new()
+        }
+    };
+
+    let mut dates = BTreeSet::new();
+    dates.insert(today_local);
+    dates.extend(am_by_date.keys().copied());
+    dates.extend(azm_by_date.keys().copied());
+    for offset in 0..=6 {
+        let d = trend_start + Duration::days(offset);
+        let (exs, _) = parse_google_health_exercises(&ex_pages, d, tz_name);
+        if !exs.is_empty() {
+            dates.insert(d);
+        }
+    }
+
+    for d in dates {
+        let d_str = d.format("%Y-%m-%d").to_string();
+        let (light, moderate, vigorous) = am_by_date.get(&d).copied().unwrap_or((0, 0, 0));
+        let azm = azm_by_date
+            .get(&d)
+            .copied()
+            .unwrap_or(moderate + vigorous * 2);
+        let (exercises, total_kcal) = parse_google_health_exercises(&ex_pages, d, tz_name);
+        let exercises_json = if exercises.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&exercises).ok()
+        };
+        if let Err(err) = upsert_activity_intensity(
+            db,
+            user_id,
+            "google_health",
+            &d_str,
+            light,
+            moderate,
+            vigorous,
+            azm,
+            total_kcal,
+            exercises_json.as_deref(),
+            now_ms,
+        )
+        .await
+        {
+            log::warn!("upsert_activity_intensity failed for user {user_id} on {d_str}: {err:#}");
+        }
+    }
+    Ok(())
 }
 
 pub async fn sync_google_health_for_user(
@@ -1006,35 +1557,76 @@ pub async fn sync_google_health_for_user(
     };
     let now_ms = Utc::now().timestamp_millis();
     let tz_name = user_timezone(db, user_id).await?;
+    let today_str = local_date_for_tz(Utc::now(), &tz_name)
+        .format("%Y-%m-%d")
+        .to_string();
     let provider = GoogleHealthProvider { http };
 
     let mut weight_added = 0_usize;
     let mut sleep_added = 0_usize;
     let mut steps_today = 0_i64;
+    let mut metric_ok = 0_usize;
+    let mut last_err: Option<anyhow::Error> = None;
 
     for &metric in provider.metrics() {
         let cursor = get_sync_cursor(db, user_id, provider.id(), metric).await?;
-        let page = provider
+        match provider
             .fetch_since(&token, metric, cursor.as_deref(), &tz_name)
-            .await?;
-        let summary = upsert_records(db, user_id, provider.id(), &tz_name, &page.records, now_ms).await?;
-        weight_added += summary.weight_added;
-        sleep_added += summary.sleep_added;
-        if let Some(steps) = summary.steps_today {
-            steps_today = steps;
+            .await
+        {
+            Ok(page) => {
+                metric_ok += 1;
+                for rec in &page.records {
+                    if let CanonicalRecord::Steps {
+                        local_date, steps, ..
+                    } = rec
+                        && local_date == &today_str
+                    {
+                        steps_today = *steps;
+                    }
+                }
+                let summary =
+                    upsert_records(db, user_id, provider.id(), &tz_name, &page.records, now_ms)
+                        .await?;
+                weight_added += summary.weight_added;
+                sleep_added += summary.sleep_added;
+                record_sync_success(
+                    db,
+                    user_id,
+                    provider.id(),
+                    metric,
+                    page.next_cursor.as_deref(),
+                    now_ms,
+                )
+                .await?;
+            }
+            Err(err) if is_unauthorized_error(&err) => {
+                return Err(err);
+            }
+            Err(err) => {
+                log::warn!(
+                    "Google Health metric {} sync failed for user {user_id}: {err:#}",
+                    metric.as_str()
+                );
+                last_err = Some(err);
+            }
         }
-        record_sync_success(
-            db,
-            user_id,
-            provider.id(),
-            metric,
-            page.next_cursor.as_deref(),
-            now_ms,
-        )
-        .await?;
     }
 
-    sync_google_health_activity_intensity(db, http, &token, user_id, &tz_name, now_ms).await;
+    if metric_ok == 0
+        && let Some(err) = last_err
+    {
+        return Err(err);
+    }
+
+    if let Err(err) =
+        sync_google_health_activity_intensity(db, http, &token, user_id, &tz_name, now_ms).await
+    {
+        if is_unauthorized_error(&err) {
+            return Err(err);
+        }
+        log::warn!("Google Health activity intensity sync failed for user {user_id}: {err:#}");
+    }
 
     sqlx::query(
         "UPDATE oauth_connections SET last_synced_at = ?, last_sync_status = 'ok' \

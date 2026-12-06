@@ -779,12 +779,16 @@ pub async fn push_user_recent_summaries(
             UNION
             SELECT local_date FROM activity_records WHERE user_id = ? AND local_date >= ?
             UNION
+            SELECT local_date FROM activity_intensity_daily WHERE user_id = ? AND local_date >= ?
+            UNION
             SELECT local_date FROM meals WHERE user_id = ? AND status = 'confirmed' AND local_date >= ?
             UNION
             SELECT local_date FROM hydration_logs WHERE user_id = ? AND local_date >= ?
          )
          ORDER BY local_date ASC",
     )
+    .bind(user_id)
+    .bind(&since_date)
     .bind(user_id)
     .bind(&since_date)
     .bind(user_id)
