@@ -47,31 +47,31 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #fafaf9;
+  --bg-canvas: #f8f8f7;
   --bg-surface: #ffffff;
-  --bg-subtle: #f5f5f4;
-  --border-subtle: #e7e5e4;
-  --fg-primary: #1c1917;
-  --fg-secondary: #44403c;
-  --fg-muted: #78716c;
+  --bg-subtle: #f1f1ef;
+  --border-subtle: #e2e2df;
+  --fg-primary: #111110;
+  --fg-secondary: #3f3f3c;
+  --fg-muted: #666662;
 
-  --accent-main: #0d9488;
-  --accent-deep: #0f766e;
-  --accent-tint: #ccfbf1;
+  --accent-main: #111110;
+  --accent-deep: #2a2a28;
+  --accent-tint: #eaeae7;
   --accent-on-solid: #ffffff;
 
-  --status-success: #15803d;
-  --status-warning: #b45309;
-  --status-danger: #b91c1c;
-  --status-info: #1d4ed8;
+  --status-success: #14532d;
+  --status-warning: #78350f;
+  --status-danger: #991b1b;
+  --status-info: #1e3a8a;
 
-  --data-protein: oklch(55% 0.15 255);
-  --data-carbs: oklch(70% 0.15 72);
-  --data-fat: oklch(60% 0.18 14);
-  --data-water: oklch(66% 0.12 205);
-  --data-sleep: oklch(54% 0.15 292);
+  --data-protein: #111110;
+  --data-carbs: #52524e;
+  --data-fat: #8a8a84;
+  --data-water: #272725;
+  --data-sleep: #3f3f3c;
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03);
 
   --space-3xs: 2px;
   --space-2xs: 4px;
@@ -94,20 +94,31 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-canvas: #0c0f0e;
-  --bg-surface: #151918;
-  --bg-subtle: #1b201f;
-  --border-subtle: #252b29;
-  --fg-primary: #ecf1ef;
-  --fg-secondary: #c5d0cc;
-  --fg-muted: #8a9591;
+  --bg-canvas: #0a0a0a;
+  --bg-surface: #121212;
+  --bg-subtle: #1b1b1a;
+  --border-subtle: #272725;
+  --fg-primary: #f5f5f3;
+  --fg-secondary: #c8c8c4;
+  --fg-muted: #92928d;
 
-  --accent-main: #2dd4bf;
-  --accent-deep: #14b8a6;
-  --accent-tint: #134e4a;
-  --accent-on-solid: #0c0f0e;
+  --accent-main: #f5f5f3;
+  --accent-deep: #d6d6d2;
+  --accent-tint: #242422;
+  --accent-on-solid: #0a0a0a;
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --status-success: #86efac;
+  --status-warning: #fcd34d;
+  --status-danger: #fca5a5;
+  --status-info: #93c5fd;
+
+  --data-protein: #f5f5f3;
+  --data-carbs: #b8b8b2;
+  --data-fat: #7e7e78;
+  --data-water: #d8d8d2;
+  --data-sleep: #9e9e98;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 @media (max-width: 40rem) {

@@ -1136,7 +1136,7 @@ export default function DashboardClient() {
                       }}
                       className="bh-btn"
                     >
-                      Terapkan Saran Google Health
+                      Terapkan Saran
                     </button>
                   </>
                 ) : (

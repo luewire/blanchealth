@@ -1,7 +1,8 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: custom (BlancHealth Light/Dark Teal)
- * nav: desktop left sidebar + mobile 5-tab bottom bar · signature: three macro progress rings + 7-day calorie bar chart · states: loading, empty, error, full
- * axes: light-and-dark/grotesk-sans/teal · posture: restrained · contrast: pass · v2.0.0 */
-/* Hallmark · pre-emit critique: P5 H5 E5 S5 R4 V5 · weakest: R, 7 screens share one shell; separated into dedicated tab views with 44px touch targets and zero nested cards */
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: custom (BlancHealth Monochrome) · redesign: full · scope: app
+ * nav: desktop left sidebar + mobile 5-tab bottom bar · signature: monochrome macro progress rings + 7-day calorie bar chart · states: loading, empty, error, full
+ * axes: light-and-dark/grotesk-sans/monochrome · posture: restrained · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: R, kept 5-tab mobile + left sidebar shell while unifying monochrome contrast and removing beta friction */
+/* Hallmark · dropped invite-input, name-input, handleRedeemInvite, setDisplayName, setInviteCode · user requested production-ready flow without beta invite gate */
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./base.css" layer(base);
@@ -171,12 +172,16 @@
 
 .bh-btn--danger {
   border-color: var(--status-danger);
-  color: var(--status-danger);
-  background: var(--bg-surface);
+  color: var(--bg-surface);
+  background: var(--status-danger);
 }
 
 .bh-btn--danger:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--status-danger) 10%, var(--bg-surface));
+  background: color-mix(in oklab, var(--status-danger) 85%, var(--bg-canvas));
+}
+
+[data-theme="dark"] .bh-btn--danger {
+  color: var(--bg-canvas);
 }
 
 .bh-input {

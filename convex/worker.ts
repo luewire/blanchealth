@@ -571,6 +571,39 @@ export const confirmLoginCode = internalMutation({
           linkedAt: now,
         });
       }
+    } else {
+      const userId = await ctx.db.insert("users", {
+        externalAuthId,
+        localUserId,
+        displayName,
+        timezone: "Asia/Jakarta",
+        primaryChannel: "telegram",
+        role: "user",
+        createdAt: now,
+      });
+      await ctx.db.insert("settings", {
+        userId,
+        localUserId,
+        timezone: "Asia/Jakarta",
+        dailyReportEnabled: true,
+        dailyReportHour: 21,
+        targetCalories: 2000,
+        targetProteinGrams: 100,
+        targetWaterMl: 2000,
+        sourcePriorities: [
+          { metric: "weight", provider: "google_health", rank: 1 },
+          { metric: "sleep", provider: "google_health", rank: 1 },
+          { metric: "steps", provider: "google_health", rank: 1 },
+        ],
+        updatedAt: now,
+      });
+      await ctx.db.insert("channelIdentities", {
+        userId,
+        localUserId,
+        channel: "telegram",
+        externalId: externalAuthId,
+        linkedAt: now,
+      });
     }
 
     return { ok: true };

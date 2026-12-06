@@ -9,7 +9,7 @@ export default function PrivacyPage() {
             Kebijakan Privasi BlancHealth
           </h1>
           <p className="text-sm text-muted">
-            Beta tertutup, mengacu pada UU PDP (UU No. 27/2022)
+            Mengacu pada UU PDP (UU No. 27/2022)
           </p>
         </div>
         <Link href="/" className="bh-btn">

@@ -27,15 +27,10 @@ export function LoginScreen({
   onAuthenticated: (authId: string, needsOnboarding: boolean) => void;
   onEnterDemo: () => void;
 }) {
-  const [step, setStep] = useState<"idle" | "waiting" | "invite" | "expired">(
-    "idle",
-  );
+  const [step, setStep] = useState<"idle" | "waiting" | "expired">("idle");
   const [loginCode, setLoginCode] = useState("");
   const [expiresAt, setExpiresAt] = useState<number>(0);
   const [secondsLeft, setSecondsLeft] = useState(600);
-  const [pendingAuthId, setPendingAuthId] = useState("");
-  const [inviteCode, setInviteCode] = useState("");
-  const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -82,13 +77,7 @@ export function LoginScreen({
         setStep("expired");
       } else if (res.status === "confirmed" && res.externalAuthId) {
         window.sessionStorage.removeItem("bh_login_pending");
-        if (res.registered) {
-          onAuthRef.current(res.externalAuthId, false);
-        } else {
-          setPendingAuthId(res.externalAuthId);
-          if (res.displayName) setDisplayName(res.displayName);
-          setStep("invite");
-        }
+        onAuthRef.current(res.externalAuthId, !res.registered);
       }
     } catch {
       // ignore transient network errors during poll
@@ -130,13 +119,7 @@ export function LoginScreen({
               setStep("expired");
             } else if (res.status === "confirmed" && res.externalAuthId) {
               window.sessionStorage.removeItem("bh_login_pending");
-              if (res.registered) {
-                onAuthRef.current(res.externalAuthId, false);
-              } else {
-                setPendingAuthId(res.externalAuthId);
-                if (res.displayName) setDisplayName(res.displayName);
-                setStep("invite");
-              }
+              onAuthRef.current(res.externalAuthId, !res.registered);
             }
           },
         )
@@ -176,27 +159,6 @@ export function LoginScreen({
         e instanceof Error
           ? e.message
           : "Server belum terhubung. Anda dapat mencoba Pratinjau Demo.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleRedeemInvite(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setBusy(true);
-    try {
-      const client = getConvexClient();
-      await client.mutation(anyApi.dashboard.redeemInvite, {
-        externalAuthId: pendingAuthId,
-        inviteCode: inviteCode.trim(),
-        displayName: displayName.trim() || undefined,
-      });
-      onAuthenticated(pendingAuthId, true);
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "Kode undangan tidak valid atau sudah dipakai.",
       );
     } finally {
       setBusy(false);
@@ -253,7 +215,6 @@ export function LoginScreen({
               <h2 className="text-xl font-semibold text-ink">
                 Masuk ke BlancHealth
               </h2>
-              <span className="bh-chip">Beta tertutup</span>
             </div>
 
             {error && (
@@ -370,49 +331,6 @@ export function LoginScreen({
                   </button>
                 </div>
               </div>
-            )}
-
-            {step === "invite" && (
-              <form onSubmit={handleRedeemInvite} className="space-y-4">
-                <p className="text-sm text-ink-2">
-                  Akun Telegram terkonfirmasi. Masukkan kode undangan beta untuk
-                  mengaktifkan dashboard Anda.
-                </p>
-                <div>
-                  <label htmlFor="invite-input" className="block text-sm font-medium text-ink-2">
-                    Kode undangan beta
-                  </label>
-                  <input
-                    id="invite-input"
-                    type="text"
-                    value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value)}
-                    placeholder="Contoh: BETA-2026"
-                    className="bh-input mt-1"
-                    required
-                  />
-                </div>
-                <div>
-                  <label htmlFor="name-input" className="block text-sm font-medium text-ink-2">
-                    Nama tampilan
-                  </label>
-                  <input
-                    id="name-input"
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Nama panggilan Anda"
-                    className="bh-input mt-1"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="bh-btn bh-btn--primary w-full"
-                >
-                  {busy ? "Memvalidasi..." : "Aktifkan Akun"}
-                </button>
-              </form>
             )}
 
             <div className="border-t border-rule pt-4 text-center text-xs text-muted">
