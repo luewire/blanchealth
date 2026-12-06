@@ -24,6 +24,15 @@ pub async fn resolve_user(db: &SqlitePool, c: &ChannelRef) -> Result<Option<User
     Ok(uid.map(UserId))
 }
 
+pub async fn is_user_consented(db: &SqlitePool, user_id: UserId) -> Result<bool> {
+    let consented_at: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT consented_at FROM users WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_optional(db)
+            .await?;
+    Ok(consented_at.flatten().is_some_and(|ts| ts > 0))
+}
+
 /// Hanya dipanggil setelah ID lolos allowlist (transisi sebelum dashboard).
 pub async fn get_or_create_user_for_channel(
     db: &SqlitePool,

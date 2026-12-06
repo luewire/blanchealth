@@ -124,14 +124,50 @@ pub fn format_estimate(estimate: &FoodEstimate) -> String {
 pub fn onboarding_text(command: &str) -> &'static str {
     match command {
         "/privacy" => {
-            "Privasi BlancHealth: setelah /agree, bot menyimpan Telegram user ID, nama tampilan, waktu persetujuan, dan catatan makanan yang kamu konfirmasi. Foto diproses untuk analisis dan tidak disimpan. Teks/foto dikirim ke Gemini; pesan juga diproses oleh Telegram. Bot chat bukan Secret Chat. /delete_data menghapus profil dan catatan BlancHealth."
+            "Privasi BlancHealth: bot menyimpan Telegram user ID, nama tampilan, waktu persetujuan, dan catatan makanan yang kamu konfirmasi. Foto diproses untuk analisis dan tidak disimpan. Teks/foto dikirim ke Gemini; pesan juga diproses oleh Telegram. Bot chat bukan Secret Chat. Gunakan /delete_data kapan saja untuk menghapus profil dan catatan BlancHealth."
         }
         "/help" => {
-            "Perintah BlancHealth\n/start — mulai\n/privacy — ringkasan data\n/agree — setuju mulai mencatat\n/today — ringkasan makanan hari ini\n/week — ringkasan makanan 7 hari terakhir\n/memory — daftar makanan yang sering dicatat\n/weight <kg> — catat berat badan (mis. /weight 68.5)\n/water <ml> — catat minum air (mis. /water 250)\n/connect_health [kode] — hubungkan Google Health / Fitbit\n/sync_health — sinkronkan data Google Health sekarang\n/disconnect_health — putuskan koneksi Google Health\n/ask <pertanyaan> — tanya kondisi nutrisi berdasarkan datamu\n/daily_report [on|off|0-23] — atur laporan harian otomatis (default 21:00 WIB)\n/cancel — batalkan perkiraan terakhir\n/delete_data — hapus catatan BlancHealth\n/whoami — tampilkan ID Telegram\n\nKirim foto atau teks makanan untuk estimasi nutrisi, atau kirim pertanyaan langsung (akhiri dengan ?)."
+            "Perintah BlancHealth\n/today — ringkasan makanan hari ini\n/week — ringkasan makanan 7 hari terakhir\n/memory — daftar makanan yang sering dicatat\n/weight <kg> — catat berat badan (mis. /weight 68.5)\n/water <ml> — catat minum air (mis. /water 250)\n/connect_health [kode] — hubungkan Google Health / Fitbit\n/sync_health — sinkronkan data Google Health sekarang\n/disconnect_health — putuskan koneksi Google Health\n/ask <pertanyaan> — tanya kondisi nutrisi berdasarkan datamu\n/daily_report [on|off|0-23] — atur laporan harian otomatis (default 21:00 WIB)\n/cancel — batalkan perkiraan terakhir\n/privacy — ringkasan privasi data\n/delete_data — hapus catatan BlancHealth\n/whoami — tampilkan ID Telegram\n\nKirim foto atau teks makanan untuk estimasi nutrisi, atau kirim pertanyaan langsung (akhiri dengan ?)."
         }
         _ => {
-            "Halo, saya BlancHealth. Saya mencatat makanan dari teks atau foto dan membuat ringkasan nutrisi harian. Baca /privacy terlebih dahulu. Kirim /agree jika setuju data yang dijelaskan disimpan dan diproses. Ini alat wellness, bukan diagnosis medis."
+            "Halo, saya BlancHealth. Saya mencatat makanan dari teks atau foto dan membuat ringkasan nutrisi harian. Ini alat wellness, bukan diagnosis medis.\n\nTekan tombol Setuju & Mulai di bawah jika kamu setuju data yang dijelaskan pada /privacy disimpan dan diproses."
         }
+    }
+}
+
+pub enum StartLoginParse<'a> {
+    None,
+    Code(&'a str),
+    InvalidArg,
+}
+
+pub fn parse_start_login_arg<'a>(command: Option<&str>, text: &'a str) -> StartLoginParse<'a> {
+    match command {
+        Some("/start") => {
+            let arg = text.strip_prefix("/start").map(str::trim).unwrap_or("");
+            if arg.is_empty() {
+                return StartLoginParse::None;
+            }
+            if let Some(code) = arg.strip_prefix("login_") {
+                if !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return StartLoginParse::Code(code);
+                }
+                return StartLoginParse::InvalidArg;
+            }
+            if arg.len() == 6 && arg.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return StartLoginParse::Code(arg);
+            }
+            StartLoginParse::InvalidArg
+        }
+        Some("/login") => {
+            let arg = text.strip_prefix("/login").map(str::trim).unwrap_or("");
+            if arg.is_empty() {
+                StartLoginParse::InvalidArg
+            } else {
+                StartLoginParse::Code(arg)
+            }
+        }
+        _ => StartLoginParse::None,
     }
 }
 

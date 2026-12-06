@@ -72,6 +72,21 @@ async fn main() -> Result<()> {
         photo_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_PHOTOS)),
     });
     let bot = Bot::new(require_env("TELEGRAM_BOT_TOKEN")?);
+    let commands = vec![
+        teloxide::types::BotCommand::new("today", "Ringkasan makanan hari ini"),
+        teloxide::types::BotCommand::new("week", "Ringkasan 7 hari terakhir"),
+        teloxide::types::BotCommand::new("water", "Catat minum air (ml)"),
+        teloxide::types::BotCommand::new("weight", "Catat berat badan (kg)"),
+        teloxide::types::BotCommand::new("memory", "Makanan yang sering dicatat"),
+        teloxide::types::BotCommand::new("ask", "Tanya kondisi nutrisi"),
+        teloxide::types::BotCommand::new("daily_report", "Atur laporan harian"),
+        teloxide::types::BotCommand::new("privacy", "Ringkasan privasi data"),
+        teloxide::types::BotCommand::new("help", "Daftar perintah"),
+        teloxide::types::BotCommand::new("delete_data", "Hapus data BlancHealth"),
+    ];
+    if let Err(err) = bot.set_my_commands(commands).await {
+        log::warn!("set_my_commands failed: {err}");
+    }
     log::info!("BlancHealth Telegram bot started with long polling");
     tokio::spawn(daily_report_scheduler(bot.clone(), Arc::clone(&state)));
     if state.convex.is_some() {
@@ -917,5 +932,71 @@ mod tests {
         assert!(!ver.is_empty() && !chal.is_empty() && ver != chal);
         let _ = rotate_old_data(&db, 30).await.unwrap();
         let _ = create_encrypted_backup;
+    }
+
+    #[test]
+    fn parses_start_login_args_cleanly() {
+        use crate::domain::{StartLoginParse, parse_start_login_arg};
+
+        assert!(matches!(
+            parse_start_login_arg(Some("/start"), "/start"),
+            StartLoginParse::None
+        ));
+        assert!(matches!(
+            parse_start_login_arg(Some("/start"), "/start T67LDZ"),
+            StartLoginParse::Code("T67LDZ")
+        ));
+        assert!(matches!(
+            parse_start_login_arg(Some("/start"), "/start login_ABC123"),
+            StartLoginParse::Code("ABC123")
+        ));
+        assert!(matches!(
+            parse_start_login_arg(Some("/start"), "/start invalid_arg_longer"),
+            StartLoginParse::InvalidArg
+        ));
+        assert!(matches!(
+            parse_start_login_arg(Some("/login"), "/login"),
+            StartLoginParse::InvalidArg
+        ));
+        assert!(matches!(
+            parse_start_login_arg(Some("/login"), "/login XYZ789"),
+            StartLoginParse::Code("XYZ789")
+        ));
+    }
+
+    #[tokio::test]
+    async fn tracks_user_consent_state_without_looping() {
+        let db = setup_test_db().await;
+        let ch = crate::domain::ChannelRef {
+            channel: crate::domain::Channel::Telegram,
+            external_id: "99887766".to_owned(),
+            reply_target: Some("99887766".to_owned()),
+        };
+        assert!(crate::db::resolve_user(&db, &ch).await.unwrap().is_none());
+
+        let uid = crate::db::get_or_create_user_for_channel(
+            &db,
+            &ch,
+            Some("Tester"),
+            1_700_000_000_000,
+            "Asia/Jakarta",
+        )
+        .await
+        .unwrap();
+        assert!(crate::db::is_user_consented(&db, uid).await.unwrap());
+
+        sqlx::query("UPDATE users SET consented_at = 0 WHERE user_id = ?")
+            .bind(uid)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(!crate::db::is_user_consented(&db, uid).await.unwrap());
+
+        sqlx::query("DELETE FROM users WHERE user_id = ?")
+            .bind(uid)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(crate::db::resolve_user(&db, &ch).await.unwrap().is_none());
     }
 }

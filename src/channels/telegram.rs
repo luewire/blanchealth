@@ -14,12 +14,13 @@ use crate::{
     convex::{ConvexClient, push_user_today_summary},
     db::{
         cleanup_stale_pending, configure_daily_report, food_memory_items, food_memory_report,
-        get_or_create_user_for_channel, log_water, log_weight, resolve_user, today_summary,
-        today_totals, user_timezone, weekly_summary,
+        get_or_create_user_for_channel, is_user_consented, log_water, log_weight, resolve_user,
+        today_summary, today_totals, user_timezone, weekly_summary,
     },
     domain::{
-        Channel, ChannelRef, first_command, format_estimate, is_confirmation,
-        is_health_question, local_date_for_tz, onboarding_text,
+        Channel, ChannelRef, StartLoginParse, UserId, first_command, format_estimate,
+        is_confirmation, is_health_question, local_date_for_tz, onboarding_text,
+        parse_start_login_arg,
     },
     providers::google_health::{handle_connect_health, sync_google_health_for_user},
 };
@@ -50,64 +51,68 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
         .await?;
         return Ok(());
     }
-    let login_arg = if command == Some("/start") {
-        text.strip_prefix("/start")
-            .map(str::trim)
-            .and_then(|arg| {
-                arg.strip_prefix("login_").or_else(|| {
-                    (arg.len() == 6 && arg.chars().all(|c| c.is_ascii_alphanumeric()))
-                        .then_some(arg)
-                })
-            })
-    } else if command == Some("/login") {
-        text.strip_prefix("/login")
-            .map(str::trim)
-            .filter(|arg| !arg.is_empty())
-    } else {
-        None
-    };
-
-    if let Some(login_code) = login_arg
-        && let Some(convex_cfg) = state.convex.as_ref()
-    {
-            let display_name = [Some(from.first_name.as_str()), from.last_name.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let uid = get_or_create_user_for_channel(
-                &state.db,
-                &channel_ref,
-                Some(&display_name),
-                Utc::now().timestamp_millis(),
-                "Asia/Jakarta",
-            )
-            .await?;
-            let client = ConvexClient {
-                http: &state.http,
-                config: convex_cfg,
-            };
-            let ok = client
-                .confirm_login_code(
-                    login_code.trim(),
-                    &telegram_user_id.to_string(),
+    match parse_start_login_arg(command, text) {
+        StartLoginParse::Code(login_code) => {
+            if let Some(convex_cfg) = state.convex.as_ref() {
+                let display_name = display_name_from_user(from);
+                let uid = get_or_create_user_for_channel(
+                    &state.db,
+                    &channel_ref,
                     Some(&display_name),
-                    uid.0,
+                    Utc::now().timestamp_millis(),
+                    "Asia/Jakarta",
                 )
                 .await?;
-            let msg = if ok {
-                "Login dashboard BlancHealth terkonfirmasi! Silakan kembali ke browser Anda."
+                let client = ConvexClient {
+                    http: &state.http,
+                    config: convex_cfg,
+                };
+                let ok = client
+                    .confirm_login_code(
+                        login_code.trim(),
+                        &telegram_user_id.to_string(),
+                        Some(&display_name),
+                        uid.0,
+                    )
+                    .await?;
+                if ok {
+                    reply_with_buttons(
+                        bot,
+                        message,
+                        "Login dashboard BlancHealth terkonfirmasi! Silakan kembali ke browser Anda.\n\nAkun bot Anda juga sudah aktif — langsung kirim foto atau teks makanan untuk mencatat.",
+                        &active_quick_buttons(),
+                    )
+                    .await?;
+                } else {
+                    reply(
+                        bot,
+                        message,
+                        "Kode login tidak valid atau sudah kedaluwarsa. Buat kode baru di dashboard.",
+                    )
+                    .await?;
+                }
             } else {
-                "Kode login tidak valid atau sudah kedaluwarsa. Buat kode baru di dashboard."
-            };
-            reply(bot, message, msg).await?;
+                reply(
+                    bot,
+                    message,
+                    "Fitur login dashboard belum aktif di server ini (CONVEX_SITE_URL belum dikonfigurasi).",
+                )
+                .await?;
+            }
             return Ok(());
+        }
+        StartLoginParse::InvalidArg if command == Some("/login") => {
+            reply(
+                bot,
+                message,
+                "Gunakan format: /login <KODE_6_KARAKTER> atau buka tautan login dari dashboard.",
+            )
+            .await?;
+            return Ok(());
+        }
+        StartLoginParse::InvalidArg | StartLoginParse::None => {}
     }
 
-    if matches!(command, Some("/start" | "/privacy" | "/help")) {
-        reply(bot, message, onboarding_text(command.unwrap_or("/start"))).await?;
-        return Ok(());
-    }
     if !is_allowed(telegram_user_id) {
         reply(
             bot,
@@ -115,6 +120,45 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
             "BlancHealth masih dalam pengaturan pribadi. Akun ini belum diizinkan.",
         )
         .await?;
+        return Ok(());
+    }
+
+    if command == Some("/start") {
+        if is_active_user(&state.db, &channel_ref).await?.is_some() {
+            reply_with_buttons(
+                bot,
+                message,
+                "Akun BlancHealth Anda sudah aktif — tidak perlu /start lagi. Langsung kirim foto atau teks makanan untuk mencatat, atau pilih menu di bawah.",
+                &active_quick_buttons(),
+            )
+            .await?;
+        } else {
+            reply_with_buttons(bot, message, onboarding_text("/start"), &onboarding_buttons())
+                .await?;
+        }
+        return Ok(());
+    }
+
+    if command == Some("/privacy") {
+        if is_active_user(&state.db, &channel_ref).await?.is_some() {
+            reply(bot, message, onboarding_text("/privacy")).await?;
+        } else {
+            reply_with_buttons(
+                bot,
+                message,
+                onboarding_text("/privacy"),
+                &[NeutralButton {
+                    label: "Setuju & Mulai".to_owned(),
+                    callback_data: "onboarding:agree".to_owned(),
+                }],
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+
+    if command == Some("/help") {
+        reply(bot, message, onboarding_text("/help")).await?;
         return Ok(());
     }
 
@@ -172,11 +216,17 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
     }
 
     if command == Some("/agree") {
-        let display_name = [Some(from.first_name.as_str()), from.last_name.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ");
+        if is_active_user(&state.db, &channel_ref).await?.is_some() {
+            reply_with_buttons(
+                bot,
+                message,
+                "Akun Anda sudah aktif sebelumnya. Langsung kirim foto atau teks makanan untuk mencatat, atau pilih menu di bawah.",
+                &active_quick_buttons(),
+            )
+            .await?;
+            return Ok(());
+        }
+        let display_name = display_name_from_user(from);
         let uid = get_or_create_user_for_channel(
             &state.db,
             &channel_ref,
@@ -191,15 +241,22 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
             .bind(uid)
             .execute(&state.db)
             .await?;
-        reply(bot, message, "Persetujuan tersimpan. Kirim deskripsi atau foto makanan untuk mulai mencatat. Gunakan /today untuk ringkasan dan /delete_data untuk menghapus catatan.").await?;
+        reply_with_buttons(
+            bot,
+            message,
+            "Persetujuan tersimpan dan akun Anda sudah aktif! Kirim deskripsi atau foto makanan untuk mulai mencatat.",
+            &active_quick_buttons(),
+        )
+        .await?;
         return Ok(());
     }
 
-    let Some(user_id) = resolve_user(&state.db, &channel_ref).await? else {
-        reply(
+    let Some(user_id) = is_active_user(&state.db, &channel_ref).await? else {
+        reply_with_buttons(
             bot,
             message,
-            "Sebelum mencatat data, baca /privacy lalu kirim /agree jika setuju.",
+            "Akun belum aktif. Baca /privacy lalu tekan tombol Setuju & Mulai di bawah.",
+            &onboarding_buttons(),
         )
         .await?;
         return Ok(());
@@ -308,11 +365,22 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
             return Ok(());
         }
         Some("/delete_data") => {
-            sqlx::query("DELETE FROM users WHERE user_id = ?")
-                .bind(user_id)
-                .execute(&state.db)
-                .await?;
-            reply(bot, message, "Profil dan catatan makanan BlancHealth sudah dihapus. Pesan yang tersimpan di riwayat Telegram tetap dikelola oleh Telegram.").await?;
+            reply_with_buttons(
+                bot,
+                message,
+                "Yakin ingin menghapus profil dan seluruh catatan makanan BlancHealth Anda? Tindakan ini tidak bisa dibatalkan.",
+                &[
+                    NeutralButton {
+                        label: "Ya, Hapus Data".to_owned(),
+                        callback_data: "data:delete:confirm".to_owned(),
+                    },
+                    NeutralButton {
+                        label: "Batal".to_owned(),
+                        callback_data: "data:delete:cancel".to_owned(),
+                    },
+                ],
+            )
+            .await?;
             return Ok(());
         }
         Some("/cancel") => {
@@ -503,17 +571,81 @@ pub async fn handle_callback_query(
         return Ok(());
     };
     let telegram_user_id = q.from.id.0 as i64;
+    if !is_allowed(telegram_user_id) {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
     let channel_ref = ChannelRef {
         channel: Channel::Telegram,
         external_id: telegram_user_id.to_string(),
         reply_target: q.message.as_ref().map(|m| m.chat().id.0.to_string()),
     };
-    let Some(user_id) = resolve_user(&state.db, &channel_ref).await? else {
+
+    if data == "onboarding:privacy" {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        if let Some(msg) = q.message.as_ref() {
+            if is_active_user(&state.db, &channel_ref).await?.is_some() {
+                let _ = bot.send_message(msg.chat().id, onboarding_text("/privacy")).await;
+            } else {
+                let keyboard = InlineKeyboardMarkup::new(vec![vec![
+                    InlineKeyboardButton::callback("Setuju & Mulai", "onboarding:agree"),
+                ]]);
+                let _ = bot
+                    .send_message(msg.chat().id, onboarding_text("/privacy"))
+                    .reply_markup(keyboard)
+                    .await;
+            }
+        }
+        return Ok(());
+    }
+
+    if data == "onboarding:agree" {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        let already_active = is_active_user(&state.db, &channel_ref).await?.is_some();
+        if !already_active {
+            let display_name = display_name_from_user(&q.from);
+            let uid = get_or_create_user_for_channel(
+                &state.db,
+                &channel_ref,
+                Some(&display_name),
+                Utc::now().timestamp_millis(),
+                "Asia/Jakarta",
+            )
+            .await?;
+            sqlx::query("UPDATE users SET display_name = ?, consented_at = ? WHERE user_id = ?")
+                .bind(&display_name)
+                .bind(Utc::now().timestamp_millis())
+                .bind(uid)
+                .execute(&state.db)
+                .await?;
+        }
+        if let Some(msg) = q.message.as_ref() {
+            let _ = bot
+                .edit_message_reply_markup(msg.chat().id, msg.id())
+                .await;
+            let reply_msg = if already_active {
+                "Akun Anda sudah aktif sebelumnya. Langsung kirim foto atau teks makanan untuk mencatat."
+            } else {
+                "Persetujuan tersimpan dan akun Anda sudah aktif! Kirim deskripsi atau foto makanan untuk mulai mencatat."
+            };
+            let row: Vec<InlineKeyboardButton> = active_quick_buttons()
+                .into_iter()
+                .map(|b| InlineKeyboardButton::callback(b.label, b.callback_data))
+                .collect();
+            let _ = bot
+                .send_message(msg.chat().id, reply_msg)
+                .reply_markup(InlineKeyboardMarkup::new(vec![row]))
+                .await;
+        }
+        return Ok(());
+    }
+
+    let Some(user_id) = is_active_user(&state.db, &channel_ref).await? else {
         let _ = bot.answer_callback_query(q.id.clone()).await;
         return Ok(());
     };
 
-    let response_text = if let Some(id_str) = data.strip_prefix("meal:confirm:") {
+    let (response_text, clear_markup) = if let Some(id_str) = data.strip_prefix("meal:confirm:") {
         let Ok(meal_id) = id_str.parse::<i64>() else {
             return Ok(());
         };
@@ -524,7 +656,7 @@ pub async fn handle_callback_query(
         .bind(user_id)
         .fetch_optional(&state.db)
         .await?;
-        if let Some((food,)) = row {
+        let text = if let Some((food,)) = row {
             sqlx::query("UPDATE meals SET status = 'confirmed' WHERE id = ?")
                 .bind(meal_id)
                 .execute(&state.db)
@@ -542,7 +674,8 @@ pub async fn handle_callback_query(
             )
         } else {
             "Catatan sudah diproses atau dibatalkan.".to_owned()
-        }
+        };
+        (text, true)
     } else if let Some(id_str) = data.strip_prefix("meal:cancel:") {
         let Ok(meal_id) = id_str.parse::<i64>() else {
             return Ok(());
@@ -552,20 +685,92 @@ pub async fn handle_callback_query(
             .bind(user_id)
             .execute(&state.db)
             .await?;
-        if res.rows_affected() > 0 {
+        let text = if res.rows_affected() > 0 {
             "Catatan makanan dibatalkan.".to_owned()
         } else {
             "Catatan sudah diproses atau tidak ditemukan.".to_owned()
-        }
+        };
+        (text, true)
+    } else if data == "data:delete:confirm" {
+        sqlx::query("DELETE FROM users WHERE user_id = ?")
+            .bind(user_id)
+            .execute(&state.db)
+            .await?;
+        (
+            "Profil dan catatan makanan BlancHealth sudah dihapus. Jika ingin memulai lagi nanti, kirim /start.".to_owned(),
+            true,
+        )
+    } else if data == "data:delete:cancel" {
+        ("Penghapusan data dibatalkan.".to_owned(), true)
+    } else if data == "cmd:today" {
+        (today_summary(&state.db, user_id).await?, false)
+    } else if data == "cmd:week" {
+        (weekly_summary(&state.db, user_id).await?, false)
+    } else if data == "cmd:help" {
+        (onboarding_text("/help").to_owned(), false)
     } else {
         return Ok(());
     };
 
     let _ = bot.answer_callback_query(q.id.clone()).await;
     if let Some(msg) = q.message.as_ref() {
+        if clear_markup {
+            let _ = bot
+                .edit_message_reply_markup(msg.chat().id, msg.id())
+                .await;
+        }
         let _ = bot.send_message(msg.chat().id, response_text).await;
     }
     Ok(())
+}
+
+fn display_name_from_user(from: &teloxide::types::User) -> String {
+    [Some(from.first_name.as_str()), from.last_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+async fn is_active_user(db: &sqlx::SqlitePool, channel_ref: &ChannelRef) -> Result<Option<UserId>> {
+    let Some(uid) = resolve_user(db, channel_ref).await? else {
+        return Ok(None);
+    };
+    if is_user_consented(db, uid).await? {
+        Ok(Some(uid))
+    } else {
+        Ok(None)
+    }
+}
+
+fn onboarding_buttons() -> Vec<NeutralButton> {
+    vec![
+        NeutralButton {
+            label: "Baca Privasi".to_owned(),
+            callback_data: "onboarding:privacy".to_owned(),
+        },
+        NeutralButton {
+            label: "Setuju & Mulai".to_owned(),
+            callback_data: "onboarding:agree".to_owned(),
+        },
+    ]
+}
+
+fn active_quick_buttons() -> Vec<NeutralButton> {
+    vec![
+        NeutralButton {
+            label: "Ringkasan Hari Ini".to_owned(),
+            callback_data: "cmd:today".to_owned(),
+        },
+        NeutralButton {
+            label: "Tren 7 Hari".to_owned(),
+            callback_data: "cmd:week".to_owned(),
+        },
+        NeutralButton {
+            label: "Bantuan".to_owned(),
+            callback_data: "cmd:help".to_owned(),
+        },
+    ]
 }
 
 async fn reply_with_buttons(
