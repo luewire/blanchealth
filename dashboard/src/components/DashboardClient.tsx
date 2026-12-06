@@ -663,11 +663,11 @@ export default function DashboardClient() {
     .filter((v): v is number => typeof v === "number");
 
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
-    { key: "beranda", label: "Beranda", icon: <Home size={18} strokeWidth={1.75} /> },
-    { key: "perangkat", label: "Perangkat", icon: <Watch size={18} strokeWidth={1.75} /> },
-    { key: "kanal", label: "Kanal", icon: <MessageSquare size={18} strokeWidth={1.75} /> },
-    { key: "target", label: "Target", icon: <Target size={18} strokeWidth={1.75} /> },
-    { key: "akun", label: "Akun", icon: <KeyRound size={18} strokeWidth={1.75} /> },
+    { key: "beranda", label: "Beranda", icon: <Home size={18} strokeWidth={1.5} /> },
+    { key: "perangkat", label: "Perangkat", icon: <Watch size={18} strokeWidth={1.5} /> },
+    { key: "kanal", label: "Kanal", icon: <MessageSquare size={18} strokeWidth={1.5} /> },
+    { key: "target", label: "Target", icon: <Target size={18} strokeWidth={1.5} /> },
+    { key: "akun", label: "Akun", icon: <KeyRound size={18} strokeWidth={1.5} /> },
   ];
 
   return (
@@ -676,7 +676,7 @@ export default function DashboardClient() {
       <aside className="bh-sidebar">
         <div className="space-y-6">
           <div className="flex items-center gap-2 px-2 font-semibold text-ink">
-            <ShieldCheck size={20} color="var(--accent-main)" strokeWidth={1.75} />
+            <ShieldCheck size={20} color="var(--accent-main)" strokeWidth={1.5} />
             <span>BlancHealth</span>
           </div>
           <nav aria-label="Menu utama" className="space-y-1">
@@ -739,7 +739,7 @@ export default function DashboardClient() {
               onClick={() => setConfirmLogout(true)}
               className="bh-nav-item"
             >
-              <LogOut size={18} strokeWidth={1.75} />
+              <LogOut size={18} strokeWidth={1.5} />
               <span>Keluar</span>
             </button>
           )}
@@ -751,14 +751,23 @@ export default function DashboardClient() {
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight text-ink">
-              {tab === "beranda" && `Halo, ${state.user.displayName ?? "Anda"}`}
+              {tab === "beranda" && "Ringkasan Hari Ini"}
               {tab === "perangkat" && "Perangkat dan Sinkronisasi"}
               {tab === "kanal" && "Kanal dan Notifikasi"}
               {tab === "target" && "Target Kesehatan"}
               {tab === "akun" && "Keamanan dan Privasi"}
             </h1>
             <p className="text-sm text-muted">
-              {demoMode ? "Mode pratinjau data contoh" : "Server pribadi terhubung"}
+              {demoMode
+                ? "Pratinjau data contoh"
+                : tab === "beranda"
+                  ? new Intl.DateTimeFormat("id-ID", {
+                      weekday: "long",
+                      day: "numeric",
+                      month: "long",
+                      year: "numeric",
+                    }).format(new Date())
+                  : `${state.user.displayName ?? "Akun"} · Server pribadi terhubung`}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1084,7 +1093,7 @@ export default function DashboardClient() {
                           ? `Prioritaskan sumber protein (+${remProtein} g lagi) agar pemulihan aktivitas tetap optimal.`
                           : remWater > 500
                             ? `Kejar hidrasi ${remWater.toLocaleString("id-ID")} ml lagi agar keseimbangan cairan terjaga.`
-                            : "Ritme nutrisi, aktivitas, dan hidrasi Anda hari ini sudah sangat seimbang — pertahankan!";
+                            : "Ritme nutrisi, aktivitas, dan hidrasi Anda hari ini sudah seimbang — pertahankan";
 
                   return (
                     <div className="space-y-3">
@@ -1096,7 +1105,7 @@ export default function DashboardClient() {
                         <li>
                           <span className="font-medium text-ink">Aktivitas Fitbit: </span>
                           {azm > 0
-                            ? `${azm} AZM (${moderate} mnt Moderate, ${vigorous} mnt Vigorous). ${azm >= 30 ? "Target zona aktif harian 30 AZM tercapai!" : `Tambah ${30 - azm} mnt gerak sedang untuk capai target harian.`}`
+                            ? `${azm} AZM (${moderate} mnt Moderate, ${vigorous} mnt Vigorous). ${azm >= 30 ? "Target zona aktif harian 30 AZM tercapai." : `Tambah ${30 - azm} mnt gerak sedang untuk capai target harian.`}`
                             : stepsNow > 0
                               ? `${stepsNow.toLocaleString("id-ID")} langkah tercatat; tambahkan 20 mnt jalan cepat untuk masuk zona Moderate.`
                               : ghOk

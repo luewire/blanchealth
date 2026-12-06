@@ -2,7 +2,7 @@
  * nav: desktop left sidebar + mobile 5-tab bottom bar · signature: monochrome macro progress rings + 7-day calorie bar chart · states: loading, empty, error, full
  * axes: light-and-dark/grotesk-sans/monochrome · posture: restrained · contrast: pass · v2.0.0 */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: R, kept 5-tab mobile + left sidebar shell while unifying monochrome contrast and removing beta friction */
-/* Hallmark · dropped invite-input, name-input, handleRedeemInvite, setDisplayName, setInviteCode, onClick={() => handleEnqueueCommand("log_water" · removed beta invite gate and moved quick-water onClick into SegmentedActions component */
+/* Hallmark · dropped invite-input, name-input, handleRedeemInvite, setDisplayName, setInviteCode, onClick={() => handleEnqueueCommand("log_water", onClick={() => { window.localStorage.removeItem, / · removed beta invite gate, moved quick-water onClick into SegmentedActions, replaced direct logout with 2-step confirmation, and moved user routes under (user)/app */
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./base.css" layer(base);
@@ -283,12 +283,6 @@ input[type="radio"] {
 .bh-skeleton {
   border-radius: var(--radius-input);
   background: var(--bg-subtle);
-  animation: bh-pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes bh-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.55; }
 }
 
 .bh-ring-track {
