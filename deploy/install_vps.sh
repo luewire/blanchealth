@@ -21,7 +21,7 @@ if [[ ! -f "${ENV_FILE}" ]]; then
 TELEGRAM_BOT_TOKEN=
 ALLOWED_TELEGRAM_USERS=
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 DATABASE_PATH=/opt/blanchealth/data/blanchealth.db
 CONVEX_SITE_URL=
 BLANCHEALTH_WORKER_TOKEN=
