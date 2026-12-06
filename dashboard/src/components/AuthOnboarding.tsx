@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -31,6 +31,7 @@ export function LoginScreen({
     "idle",
   );
   const [loginCode, setLoginCode] = useState("");
+  const [expiresAt, setExpiresAt] = useState<number>(0);
   const [secondsLeft, setSecondsLeft] = useState(600);
   const [pendingAuthId, setPendingAuthId] = useState("");
   const [inviteCode, setInviteCode] = useState("");
@@ -38,20 +39,79 @@ export function LoginScreen({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const onAuthRef = useRef(onAuthenticated);
+  onAuthRef.current = onAuthenticated;
+
   const botUsername =
-    process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "BlancHealthBot";
+    process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "blanchealthbot";
+
+  // Restore active waiting code across page reloads
+  useEffect(() => {
+    try {
+      const saved = window.sessionStorage.getItem("bh_login_pending");
+      if (!saved) return;
+      const parsed = JSON.parse(saved) as { code?: string; expiresAt?: number };
+      if (parsed.code && parsed.expiresAt && parsed.expiresAt > Date.now()) {
+        setLoginCode(parsed.code);
+        setExpiresAt(parsed.expiresAt);
+        setSecondsLeft(Math.max(1, Math.ceil((parsed.expiresAt - Date.now()) / 1000)));
+        setStep("waiting");
+      } else {
+        window.sessionStorage.removeItem("bh_login_pending");
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const checkLoginStatus = useCallback(async (code: string) => {
+    if (!code) return;
+    try {
+      const client = getConvexClient();
+      const res = (await client.query(anyApi.dashboard.pollTelegramLogin, {
+        code,
+      })) as {
+        status: "waiting" | "confirmed" | "expired";
+        externalAuthId: string | null;
+        displayName?: string | null;
+        registered: boolean;
+      } | null;
+      if (!res) return;
+      if (res.status === "expired") {
+        window.sessionStorage.removeItem("bh_login_pending");
+        setStep("expired");
+      } else if (res.status === "confirmed" && res.externalAuthId) {
+        window.sessionStorage.removeItem("bh_login_pending");
+        if (res.registered) {
+          onAuthRef.current(res.externalAuthId, false);
+        } else {
+          setPendingAuthId(res.externalAuthId);
+          if (res.displayName) setDisplayName(res.displayName);
+          setStep("invite");
+        }
+      }
+    } catch {
+      // ignore transient network errors during poll
+    }
+  }, []);
 
   useEffect(() => {
     if (step !== "waiting" || !loginCode) return;
     const countdown = setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
+      if (expiresAt > 0) {
+        const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+        setSecondsLeft(left);
+        if (left <= 0) {
+          window.sessionStorage.removeItem("bh_login_pending");
           setStep("expired");
-          return 0;
         }
-        return prev - 1;
-      });
+      }
     }, 1000);
+
+    // HTTP poll fallback every 2.5s in case WebSocket subscription stalls
+    const fallbackPoll = setInterval(() => {
+      void checkLoginStatus(loginCode);
+    }, 2500);
 
     const rt = getRealtimeConvexClient();
     const unsubscribe = rt
@@ -66,10 +126,12 @@ export function LoginScreen({
           } | null) => {
             if (!res) return;
             if (res.status === "expired") {
+              window.sessionStorage.removeItem("bh_login_pending");
               setStep("expired");
             } else if (res.status === "confirmed" && res.externalAuthId) {
+              window.sessionStorage.removeItem("bh_login_pending");
               if (res.registered) {
-                onAuthenticated(res.externalAuthId, false);
+                onAuthRef.current(res.externalAuthId, false);
               } else {
                 setPendingAuthId(res.externalAuthId);
                 if (res.displayName) setDisplayName(res.displayName);
@@ -82,9 +144,10 @@ export function LoginScreen({
 
     return () => {
       clearInterval(countdown);
+      clearInterval(fallbackPoll);
       unsubscribe?.();
     };
-  }, [step, loginCode, onAuthenticated]);
+  }, [step, loginCode, expiresAt, checkLoginStatus]);
 
   async function handleStartTelegramLogin() {
     setError(null);
@@ -94,9 +157,19 @@ export function LoginScreen({
       const res = (await client.mutation(
         anyApi.dashboard.startTelegramLogin,
         {},
-      )) as { code: string };
+      )) as { code: string; expiresAt?: number };
+      const exp = res.expiresAt ?? Date.now() + 10 * 60 * 1000;
       setLoginCode(res.code);
+      setExpiresAt(exp);
       setSecondsLeft(600);
+      try {
+        window.sessionStorage.setItem(
+          "bh_login_pending",
+          JSON.stringify({ code: res.code, expiresAt: exp }),
+        );
+      } catch {
+        // ignore storage errors
+      }
       setStep("waiting");
     } catch (e) {
       setError(
@@ -238,6 +311,26 @@ export function LoginScreen({
                   <ExternalLink size={16} strokeWidth={1.75} />
                   <span>Buka Telegram</span>
                 </a>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void checkLoginStatus(loginCode)}
+                    className="bh-btn flex-1"
+                  >
+                    Cek Status
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.sessionStorage.removeItem("bh_login_pending");
+                      setLoginCode("");
+                      setStep("idle");
+                    }}
+                    className="bh-btn flex-1"
+                  >
+                    Batal
+                  </button>
+                </div>
                 <p role="status" className="text-center text-xs text-muted">
                   Menunggu konfirmasi dari bot…
                 </p>
@@ -247,15 +340,35 @@ export function LoginScreen({
             {step === "expired" && (
               <div className="space-y-4">
                 <p className="text-sm text-ink-2">
-                  Kode masuk telah kedaluwarsa atau bot belum merespons.
+                  Kode masuk sudah kedaluwarsa (lebih dari 10 menit). Buat kode baru untuk masuk lewat Telegram.
                 </p>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={handleStartTelegramLogin}
                   className="bh-btn bh-btn--primary w-full"
                 >
-                  Buat kode baru
+                  {busy ? "Menyiapkan kode…" : "Buat kode baru"}
                 </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setStep("idle");
+                    }}
+                    className="bh-btn flex-1"
+                  >
+                    Kembali
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onEnterDemo}
+                    className="bh-btn flex-1"
+                  >
+                    Buka Demo
+                  </button>
+                </div>
               </div>
             )}
 

@@ -123,13 +123,14 @@ const TIMEZONES = [
 
 export default function DashboardClient() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [authReady, setAuthReady] = useState(false);
   const [authId, setAuthId] = useState<string>("");
   const [demoMode, setDemoMode] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [tab, setTab] = useState<TabKey>("beranda");
 
   const [state, setState] = useState<DashboardState | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -167,7 +168,12 @@ export default function DashboardClient() {
       document.documentElement.setAttribute("data-theme", savedTheme);
     }
     const savedAuth = window.localStorage.getItem(STORAGE_KEY);
-    if (savedAuth) setAuthId(savedAuth);
+    if (savedAuth) {
+      setAuthId(savedAuth);
+    } else {
+      setLoading(false);
+    }
+    setAuthReady(true);
     const params = new URLSearchParams(window.location.search);
     const t = params.get("tab") as TabKey | null;
     if (t && ["beranda", "perangkat", "kanal", "target", "akun"].includes(t)) {
@@ -202,6 +208,11 @@ export default function DashboardClient() {
         externalAuthId: id,
       })) as DashboardState | null;
       setState(data);
+      if (!data) {
+        window.localStorage.removeItem(STORAGE_KEY);
+        setAuthId("");
+        return;
+      }
       if (data?.settings) {
         setTimezone(data.settings.timezone);
         setDailyEnabled(data.settings.dailyReportEnabled);
@@ -234,6 +245,11 @@ export default function DashboardClient() {
       { externalAuthId: authId },
       (data: DashboardState | null) => {
         setState(data);
+      if (!data) {
+        window.localStorage.removeItem(STORAGE_KEY);
+        setAuthId("");
+        return;
+      }
         setLoading(false);
         if (data?.settings) {
           setTimezone(data.settings.timezone);
@@ -411,16 +427,32 @@ export default function DashboardClient() {
     return q ? TIMEZONES.filter((t) => t.toLowerCase().includes(q)) : TIMEZONES;
   }, [tzQuery]);
 
+  const handleAuthenticated = useCallback((id: string, isNew: boolean) => {
+    window.localStorage.setItem(STORAGE_KEY, id);
+    setLoading(true);
+    setAuthId(id);
+    setNeedsOnboarding(isNew);
+  }, []);
+
+  if (!authReady) {
+    return (
+      <main className="bh-main space-y-4">
+        <div className="bh-skeleton h-10 w-48" />
+        <div className="grid gap-4 md:grid-cols-3">
+          <div className="bh-skeleton h-32" />
+          <div className="bh-skeleton h-32" />
+          <div className="bh-skeleton h-32" />
+        </div>
+      </main>
+    );
+  }
+
   if (!authId && !demoMode) {
     return (
       <LoginScreen
         theme={theme}
         onToggleTheme={toggleTheme}
-        onAuthenticated={(id, isNew) => {
-          window.localStorage.setItem(STORAGE_KEY, id);
-          setAuthId(id);
-          setNeedsOnboarding(isNew);
-        }}
+        onAuthenticated={handleAuthenticated}
         onEnterDemo={() => {
           setDemoMode(true);
           setState(DEMO_STATE);
