@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow};
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
@@ -7,7 +8,7 @@ use crate::{
     config::google_health_oauth_config,
     crypto::MasterKey,
     db::{load_oauth_tokens_with_fallback, user_timezone},
-    domain::{UserId, hour_in_tz, local_date_for_tz, parse_tz},
+    domain::{UserId, day_bounds_for_tz, hour_in_tz, local_date_for_tz, parse_tz},
     providers::{
         BoxFuture, CanonicalRecord, FetchPage, Metric, WearableProvider, get_sync_cursor,
         record_sync_success, upsert_records,
@@ -38,78 +39,117 @@ impl<'a> WearableProvider for GoogleHealthProvider<'a> {
             let now_utc = Utc::now();
             match metric {
                 Metric::Weight => {
-                    let payload = fetch_google_health_json(
+                    let since_date = (local_date_for_tz(now_utc, tz_name) - Duration::days(30))
+                        .format("%Y-%m-%d")
+                        .to_string();
+                    let pages = fetch_google_health_pages_with_fallback(
                         self.http,
                         access_token,
-                        "https://health.googleapis.com/v4/users/me/dataTypes/weight/dataPoints?pageSize=10",
+                        "https://health.googleapis.com/v4/users/me/dataTypes/weight/dataPoints",
+                        Some(&format!(
+                            "weight.sample_time.civil_time >= \"{since_date}T00:00:00\""
+                        )),
+                        100,
+                        10,
                     )
                     .await?;
-                    let raw = serde_json::to_string(&payload).ok();
-                    let records = parse_google_health_weight_points(&payload)
-                        .into_iter()
-                        .map(|(id, kg, recorded_at)| CanonicalRecord::Weight {
-                            source_id: Some(id),
-                            weight_kg: kg,
-                            recorded_at,
-                            raw_json: raw.clone(),
-                        })
-                        .collect();
-                    let next_cursor = payload
-                        .get("nextPageToken")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
+                    let mut records = Vec::new();
+                    let mut next_cursor = None;
+                    for payload in pages {
+                        let raw = serde_json::to_string(&payload).ok();
+                        next_cursor = payload
+                            .get("nextPageToken")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned);
+                        for (id, kg, recorded_at) in
+                            parse_google_health_weight_points_with_tz(&payload, tz_name)
+                        {
+                            records.push(CanonicalRecord::Weight {
+                                source_id: Some(id),
+                                weight_kg: kg,
+                                recorded_at,
+                                raw_json: raw.clone(),
+                            });
+                        }
+                    }
                     Ok(FetchPage { records, next_cursor })
                 }
                 Metric::Sleep => {
-                    let payload = fetch_google_health_json(
+                    let since_utc = (now_utc - Duration::days(14)).to_rfc3339();
+                    let pages = fetch_google_health_pages_with_fallback(
                         self.http,
                         access_token,
-                        "https://health.googleapis.com/v4/users/me/dataTypes/sleep/dataPoints?pageSize=10",
+                        "https://health.googleapis.com/v4/users/me/dataTypes/sleep/dataPoints",
+                        Some(&format!("sleep.interval.end_time >= \"{since_utc}\"")),
+                        100,
+                        10,
                     )
                     .await?;
-                    let raw = serde_json::to_string(&payload).ok();
-                    let records = parse_google_health_sleep_points(&payload)
-                        .into_iter()
-                        .map(|(id, start_at, end_at, duration_minutes)| CanonicalRecord::Sleep {
-                            source_id: id,
-                            start_at,
-                            end_at,
-                            duration_minutes,
-                            raw_json: raw.clone(),
-                        })
-                        .collect();
-                    let next_cursor = payload
-                        .get("nextPageToken")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
+                    let mut records = Vec::new();
+                    let mut next_cursor = None;
+                    for payload in pages {
+                        let raw = serde_json::to_string(&payload).ok();
+                        next_cursor = payload
+                            .get("nextPageToken")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned);
+                        for (id, start_at, end_at, duration_minutes) in
+                            parse_google_health_sleep_points_with_tz(&payload, tz_name)
+                        {
+                            records.push(CanonicalRecord::Sleep {
+                                source_id: id,
+                                start_at,
+                                end_at,
+                                duration_minutes,
+                                raw_json: raw.clone(),
+                            });
+                        }
+                    }
                     Ok(FetchPage { records, next_cursor })
                 }
                 Metric::Steps => {
-                    let today_local = local_date_for_tz(now_utc, tz_name);
+                    let (today_local, start_ms, end_ms) = day_bounds_for_tz(now_utc, tz_name)?;
                     let today_str = today_local.format("%Y-%m-%d").to_string();
-                    let mut url = reqwest::Url::parse(
-                        "https://health.googleapis.com/v4/users/me/dataTypes/steps/dataPoints",
-                    )?;
-                    url.query_pairs_mut()
-                        .append_pair("pageSize", "1000")
-                        .append_pair(
-                            "filter",
-                            &format!("steps.interval.civil_start_time >= \"{today_str}T00:00:00\""),
-                        );
-                    let payload = fetch_google_health_json(
+                    let tomorrow_str = (today_local + Duration::days(1))
+                        .format("%Y-%m-%d")
+                        .to_string();
+                    let start_utc = Utc
+                        .timestamp_millis_opt(start_ms)
+                        .single()
+                        .unwrap_or(now_utc)
+                        .to_rfc3339();
+                    let end_utc = Utc
+                        .timestamp_millis_opt(end_ms)
+                        .single()
+                        .unwrap_or(now_utc)
+                        .to_rfc3339();
+                    let civil_filter = format!(
+                        "steps.interval.civil_start_time >= \"{today_str}T00:00:00\" AND steps.interval.civil_start_time < \"{tomorrow_str}T00:00:00\""
+                    );
+                    let physical_filter = format!(
+                        "steps.interval.start_time >= \"{start_utc}\" AND steps.interval.start_time < \"{end_utc}\""
+                    );
+                    let pages = fetch_google_health_pages_with_candidates(
                         self.http,
                         access_token,
-                        url.as_str(),
+                        "https://health.googleapis.com/v4/users/me/dataTypes/steps/dataPoints",
+                        &[&civil_filter, &physical_filter],
+                        1000,
+                        20,
                     )
                     .await?;
-                    let steps = parse_google_health_steps_today(&payload, today_local, tz_name);
-                    let raw = serde_json::to_string(&payload).ok();
+                    let mut total_steps = 0_i64;
+                    let mut last_raw = None;
+                    for payload in &pages {
+                        total_steps += parse_google_health_steps_today(payload, today_local, tz_name);
+                        last_raw = serde_json::to_string(payload).ok();
+                    }
                     Ok(FetchPage {
                         records: vec![CanonicalRecord::Steps {
                             source_id: today_str.clone(),
                             local_date: today_str,
-                            steps,
-                            raw_json: raw,
+                            steps: total_steps,
+                            raw_json: last_raw,
                         }],
                         next_cursor: None,
                     })
@@ -282,6 +322,11 @@ pub async fn ensure_google_access_token(
     let Some((client_id, client_secret, _)) = google_health_oauth_config() else {
         return Ok(None);
     };
+    if tokens.refresh_token.trim().is_empty() {
+        return Err(anyhow!(
+            "Refresh token Google Health tidak tersedia; silakan hubungkan ulang Google Health."
+        ));
+    }
     let mut body = reqwest::Url::parse("http://localhost")?;
     body.query_pairs_mut()
         .append_pair("client_id", &client_id)
@@ -329,49 +374,172 @@ pub async fn ensure_google_access_token(
     Ok(Some(refreshed.access_token))
 }
 
+fn json_i64(v: &serde_json::Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        .or_else(|| v.as_f64().map(|f| f.round() as i64))
+}
+
+fn json_f64(v: &serde_json::Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+}
+
+fn parse_utc_offset(raw: &str) -> Option<FixedOffset> {
+    let trimmed = raw.trim();
+    if trimmed == "Z" || trimmed == "z" {
+        return FixedOffset::east_opt(0);
+    }
+    if let Some(secs_str) = trimmed.strip_suffix('s')
+        && let Ok(secs) = secs_str.parse::<i32>()
+    {
+        return FixedOffset::east_opt(secs);
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(&format!("2020-01-01T00:00:00{trimmed}")) {
+        return Some(*dt.offset());
+    }
+    None
+}
+
+fn parse_google_timestamp_ms(
+    rfc3339: Option<&str>,
+    civil: Option<&str>,
+    utc_offset: Option<&str>,
+    tz: Tz,
+) -> Option<i64> {
+    if let Some(ts) = rfc3339
+        && let Ok(dt) = DateTime::parse_from_rfc3339(ts)
+    {
+        return Some(dt.timestamp_millis());
+    }
+    let civil_str = civil?;
+    if let Ok(dt) = DateTime::parse_from_rfc3339(civil_str) {
+        return Some(dt.timestamp_millis());
+    }
+    let ndt = NaiveDateTime::parse_from_str(civil_str, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(civil_str, "%Y-%m-%dT%H:%M:%S"))
+        .ok()?;
+    if let Some(offset_str) = utc_offset
+        && let Some(offset) = parse_utc_offset(offset_str)
+        && let Some(dt) = offset.from_local_datetime(&ndt).earliest()
+    {
+        return Some(dt.timestamp_millis());
+    }
+    tz.from_local_datetime(&ndt)
+        .earliest()
+        .map(|dt| dt.timestamp_millis())
+}
+
+#[cfg(test)]
 pub fn parse_google_health_weight_points(payload: &serde_json::Value) -> Vec<(String, f64, i64)> {
+    parse_google_health_weight_points_with_tz(payload, "UTC")
+}
+
+pub fn parse_google_health_weight_points_with_tz(
+    payload: &serde_json::Value,
+    tz_name: &str,
+) -> Vec<(String, f64, i64)> {
     let mut out = Vec::new();
     let Some(points) = payload.get("dataPoints").and_then(|v| v.as_array()) else {
         return out;
     };
+    let tz = parse_tz(tz_name);
     for p in points {
         let id = p.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-        let weight = p.pointer("/weight/weight/grams")
-            .and_then(|v| v.as_f64())
+        let weight = p
+            .pointer("/weight/weightGrams")
+            .and_then(json_f64)
             .map(|g| g / 1000.0)
-            .or_else(|| p.pointer("/weight/weight/kilograms").and_then(|v| v.as_f64()));
-        let time_str = p
+            .or_else(|| {
+                p.pointer("/weight/weight/grams")
+                    .and_then(json_f64)
+                    .map(|g| g / 1000.0)
+            })
+            .or_else(|| p.pointer("/weight/weight/kilograms").and_then(json_f64))
+            .or_else(|| p.pointer("/weight/kilograms").and_then(json_f64));
+        let physical_str = p
             .pointer("/weight/sampleTime/physicalTime")
+            .or_else(|| p.pointer("/sampleTime/physicalTime"))
             .or_else(|| p.pointer("/weight/time"))
+            .or_else(|| p.pointer("/interval/startTime"))
+            .or_else(|| p.pointer("/weight/interval/startTime"))
             .and_then(|v| v.as_str());
-        if let (Some(kg), Some(ts)) = (weight, time_str)
-            && !id.is_empty()
-            && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts)
+        let civil_str = p
+            .pointer("/weight/sampleTime/civilTime")
+            .or_else(|| p.pointer("/sampleTime/civilTime"))
+            .and_then(|v| v.as_str());
+        let offset_str = p
+            .pointer("/weight/sampleTime/utcOffset")
+            .or_else(|| p.pointer("/sampleTime/utcOffset"))
+            .and_then(|v| v.as_str());
+        if let (Some(kg), Some(recorded_at)) = (
+            weight,
+            parse_google_timestamp_ms(physical_str, civil_str, offset_str, tz),
+        ) && !id.is_empty()
         {
-            out.push((id, kg, dt.timestamp_millis()));
+            out.push((id, kg, recorded_at));
         }
     }
     out
 }
 
+#[cfg(test)]
 pub fn parse_google_health_sleep_points(payload: &serde_json::Value) -> Vec<(String, i64, i64, i64)> {
+    parse_google_health_sleep_points_with_tz(payload, "UTC")
+}
+
+pub fn parse_google_health_sleep_points_with_tz(
+    payload: &serde_json::Value,
+    tz_name: &str,
+) -> Vec<(String, i64, i64, i64)> {
     let mut out = Vec::new();
     let Some(points) = payload.get("dataPoints").and_then(|v| v.as_array()) else {
         return out;
     };
+    let tz = parse_tz(tz_name);
     for p in points {
         let id = p.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-        let start_str = p.pointer("/sleep/interval/startTime").and_then(|v| v.as_str());
-        let end_str = p.pointer("/sleep/interval/endTime").and_then(|v| v.as_str());
-        if let (Some(s), Some(e)) = (start_str, end_str)
-            && !id.is_empty()
-            && let (Ok(sdt), Ok(edt)) = (
-                chrono::DateTime::parse_from_rfc3339(s),
-                chrono::DateTime::parse_from_rfc3339(e),
-            )
+        let start_str = p
+            .pointer("/sleep/interval/startTime")
+            .or_else(|| p.pointer("/interval/startTime"))
+            .and_then(|v| v.as_str());
+        let end_str = p
+            .pointer("/sleep/interval/endTime")
+            .or_else(|| p.pointer("/interval/endTime"))
+            .and_then(|v| v.as_str());
+        let civil_start = p
+            .pointer("/sleep/interval/civilStartTime")
+            .or_else(|| p.pointer("/interval/civilStartTime"))
+            .and_then(|v| v.as_str());
+        let civil_end = p
+            .pointer("/sleep/interval/civilEndTime")
+            .or_else(|| p.pointer("/interval/civilEndTime"))
+            .and_then(|v| v.as_str());
+        let start_offset = p
+            .pointer("/sleep/interval/startUtcOffset")
+            .or_else(|| p.pointer("/interval/startUtcOffset"))
+            .and_then(|v| v.as_str());
+        let end_offset = p
+            .pointer("/sleep/interval/endUtcOffset")
+            .or_else(|| p.pointer("/interval/endUtcOffset"))
+            .and_then(|v| v.as_str());
+
+        if let (Some(start_ms), Some(end_ms)) = (
+            parse_google_timestamp_ms(start_str, civil_start, start_offset, tz),
+            parse_google_timestamp_ms(end_str, civil_end, end_offset, tz),
+        ) && !id.is_empty()
         {
-            let mins = ((edt.timestamp_millis() - sdt.timestamp_millis()) / 60_000).max(0);
-            out.push((id, sdt.timestamp_millis(), edt.timestamp_millis(), mins));
+            let summary_mins = p
+                .pointer("/sleep/summary/minutesAsleep")
+                .and_then(json_i64)
+                .filter(|&m| m > 0)
+                .or_else(|| {
+                    p.pointer("/sleep/summary/minutesInSleepPeriod")
+                        .and_then(json_i64)
+                        .filter(|&m| m > 0)
+                });
+            let mins = summary_mins.unwrap_or_else(|| ((end_ms - start_ms) / 60_000).max(0));
+            out.push((id, start_ms, end_ms, mins));
         }
     }
     out
@@ -389,9 +557,10 @@ pub fn parse_google_health_steps_today(
     let today_prefix = today_local.format("%Y-%m-%d").to_string();
     let mut total = 0_i64;
     for p in points {
-        let count = p.pointer("/steps/count").and_then(|v| v.as_i64()).unwrap_or(0);
+        let count = p.pointer("/steps/count").and_then(json_i64).unwrap_or(0);
         if let Some(civil) = p
             .pointer("/steps/interval/civilStartTime")
+            .or_else(|| p.pointer("/interval/civilStartTime"))
             .and_then(|v| v.as_str())
         {
             if civil.starts_with(&today_prefix) {
@@ -399,7 +568,10 @@ pub fn parse_google_health_steps_today(
             }
             continue;
         }
-        let start_str = p.pointer("/steps/interval/startTime").and_then(|v| v.as_str());
+        let start_str = p
+            .pointer("/steps/interval/startTime")
+            .or_else(|| p.pointer("/interval/startTime"))
+            .and_then(|v| v.as_str());
         if let Some(s) = start_str
             && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s)
             && dt.with_timezone(&tz).date_naive() == today_local
@@ -408,6 +580,82 @@ pub fn parse_google_health_steps_today(
         }
     }
     total
+}
+
+async fn fetch_google_health_pages_with_fallback(
+    http: &reqwest::Client,
+    token: &str,
+    base_url: &str,
+    filter: Option<&str>,
+    page_size: usize,
+    max_pages: usize,
+) -> Result<Vec<serde_json::Value>> {
+    match filter {
+        Some(f) => {
+            fetch_google_health_pages_with_candidates(http, token, base_url, &[f], page_size, max_pages)
+                .await
+        }
+        None => fetch_google_health_pages(http, token, base_url, None, page_size, max_pages).await,
+    }
+}
+
+async fn fetch_google_health_pages_with_candidates(
+    http: &reqwest::Client,
+    token: &str,
+    base_url: &str,
+    filters: &[&str],
+    page_size: usize,
+    max_pages: usize,
+) -> Result<Vec<serde_json::Value>> {
+    for &f in filters {
+        match fetch_google_health_pages(http, token, base_url, Some(f), page_size, max_pages).await {
+            Ok(pages) => return Ok(pages),
+            Err(err) if err.to_string().contains(" 400 ") => {
+                log::warn!(
+                    "Google Health API rejected filter `{f}` for {base_url}; trying next fallback: {err}"
+                );
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    fetch_google_health_pages(http, token, base_url, None, page_size, max_pages).await
+}
+
+async fn fetch_google_health_pages(
+    http: &reqwest::Client,
+    token: &str,
+    base_url: &str,
+    filter: Option<&str>,
+    page_size: usize,
+    max_pages: usize,
+) -> Result<Vec<serde_json::Value>> {
+    let mut pages = Vec::new();
+    let mut page_token: Option<String> = None;
+    for _ in 0..max_pages {
+        let mut url = reqwest::Url::parse(base_url)?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("pageSize", &page_size.to_string());
+            if let Some(f) = filter {
+                pairs.append_pair("filter", f);
+            }
+            if let Some(ref pt) = page_token {
+                pairs.append_pair("pageToken", pt);
+            }
+        }
+        let payload = fetch_google_health_json(http, token, url.as_str()).await?;
+        let next = payload
+            .get("nextPageToken")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        pages.push(payload);
+        match next {
+            Some(tok) => page_token = Some(tok),
+            None => break,
+        }
+    }
+    Ok(pages)
 }
 
 async fn fetch_google_health_json(

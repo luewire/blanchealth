@@ -388,7 +388,7 @@ export const reportConnectionStatus = internalMutation({
       .unique();
     const patch = {
       state: args.state,
-      lastSyncAt: args.lastSyncAt,
+      ...(args.lastSyncAt !== undefined ? { lastSyncAt: args.lastSyncAt } : {}),
       lastError: args.lastError?.slice(0, 300),
       updatedAt: Date.now(),
     };

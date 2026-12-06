@@ -211,12 +211,12 @@ where
     };
 
     let refresh_token = match (r.refresh_token_enc, r.nonce_refresh, r.legacy_refresh_token) {
-        (Some(ct), Some(nonce), _) => {
+        (Some(ct), Some(nonce), _) if !ct.is_empty() && !nonce.is_empty() => {
             let aad = format!("{}:{}:refresh_token", user_id.0, provider);
             decrypt_aead(&ct, &nonce, &aad)?
         }
         (_, _, Some(plain)) => plain,
-        _ => anyhow::bail!("refresh_token kosong untuk user {}", user_id.0),
+        _ => String::new(),
     };
 
     Ok(Some(OAuthTokenPair {

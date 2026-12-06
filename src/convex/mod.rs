@@ -502,6 +502,37 @@ impl<'a> ConvexClient<'a> {
         Ok(())
     }
 
+    pub async fn report_connection_status(
+        &self,
+        local_user_id: i64,
+        provider: &str,
+        state: &str,
+        last_sync_at: Option<i64>,
+        last_error: Option<&str>,
+    ) -> Result<()> {
+        let mut body = serde_json::json!({
+            "localUserId": local_user_id,
+            "provider": provider,
+            "state": state,
+        });
+        if let Some(obj) = body.as_object_mut() {
+            if let Some(ts) = last_sync_at {
+                obj.insert("lastSyncAt".to_owned(), serde_json::json!(ts));
+            }
+            if let Some(err) = last_error {
+                obj.insert("lastError".to_owned(), serde_json::json!(err));
+            }
+        }
+        self.http
+            .post(format!("{}/worker/connections/status", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     pub async fn delete_user_cloud_data(&self, local_user_id: i64) -> Result<()> {
         self.http
             .post(format!("{}/worker/users/delete", self.config.site_url))
@@ -533,15 +564,52 @@ pub async fn execute_command(
 
     match cmd.cmd_type.as_str() {
         "sync_now" => {
-            let _ = sync_google_health_for_user(db, http, master_key, user_id).await?;
-            if let Some(cfg) = convex {
-                let tz_name = user_timezone(db, user_id).await?;
-                let today = local_date_for_tz(chrono::Utc::now(), &tz_name)
-                    .format("%Y-%m-%d")
-                    .to_string();
-                let summary = recompute_daily_summary(db, user_id, &today).await?;
-                let client = ConvexClient { http, config: cfg };
-                let _ = client.push_daily_summary(&summary).await;
+            if user_id.0 <= 0 {
+                bail!("Akun web belum terhubung ke bot Telegram/WhatsApp (localUserId belum tersedia).");
+            }
+            let sync_res = sync_google_health_for_user(db, http, master_key, user_id).await;
+            match sync_res {
+                Ok(_) => {
+                    if let Some(cfg) = convex {
+                        let client = ConvexClient { http, config: cfg };
+                        if let Err(err) = push_user_recent_summaries(db, http, cfg, user_id, 7).await {
+                            let _ = client
+                                .report_connection_status(
+                                    user_id.0,
+                                    "google_health",
+                                    "connected",
+                                    None,
+                                    Some(&err.to_string()),
+                                )
+                                .await;
+                            return Err(err);
+                        }
+                        let _ = client
+                            .report_connection_status(
+                                user_id.0,
+                                "google_health",
+                                "connected",
+                                Some(chrono::Utc::now().timestamp_millis()),
+                                None,
+                            )
+                            .await;
+                    }
+                }
+                Err(err) => {
+                    if let Some(cfg) = convex {
+                        let client = ConvexClient { http, config: cfg };
+                        let _ = client
+                            .report_connection_status(
+                                user_id.0,
+                                "google_health",
+                                "connected",
+                                None,
+                                Some(&err.to_string()),
+                            )
+                            .await;
+                    }
+                    return Err(err);
+                }
             }
         }
         "disconnect_provider" => {
@@ -554,6 +622,12 @@ pub async fn execute_command(
                 .bind(provider)
                 .execute(db)
                 .await?;
+            if let Some(cfg) = convex {
+                let client = ConvexClient { http, config: cfg };
+                let _ = client
+                    .report_connection_status(user_id.0, provider, "disconnected", None, None)
+                    .await;
+            }
         }
         "delete_user_data" => {
             let confirmed = payload
@@ -662,6 +736,59 @@ pub async fn push_user_today_summary(
     let summary = recompute_daily_summary(db, user_id, &today).await?;
     let client = ConvexClient { http, config: cfg };
     client.push_daily_summary(&summary).await?;
+    Ok(())
+}
+
+pub async fn push_user_recent_summaries(
+    db: &SqlitePool,
+    http: &reqwest::Client,
+    cfg: &ConvexWorkerConfig,
+    user_id: UserId,
+    days: i64,
+) -> Result<()> {
+    let tz_name = user_timezone(db, user_id).await?;
+    let today_date = local_date_for_tz(chrono::Utc::now(), &tz_name);
+    let today = today_date.format("%Y-%m-%d").to_string();
+    let since_date = (today_date - chrono::Duration::days(days.max(1)))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let mut dates: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT local_date FROM (
+            SELECT local_date FROM sleep_records WHERE user_id = ? AND local_date >= ?
+            UNION
+            SELECT local_date FROM weight_logs WHERE user_id = ? AND local_date >= ?
+            UNION
+            SELECT local_date FROM activity_records WHERE user_id = ? AND local_date >= ?
+            UNION
+            SELECT local_date FROM meals WHERE user_id = ? AND status = 'confirmed' AND local_date >= ?
+            UNION
+            SELECT local_date FROM hydration_logs WHERE user_id = ? AND local_date >= ?
+         )
+         ORDER BY local_date ASC",
+    )
+    .bind(user_id)
+    .bind(&since_date)
+    .bind(user_id)
+    .bind(&since_date)
+    .bind(user_id)
+    .bind(&since_date)
+    .bind(user_id)
+    .bind(&since_date)
+    .bind(user_id)
+    .bind(&since_date)
+    .fetch_all(db)
+    .await?;
+
+    if !dates.iter().any(|d| d == &today) {
+        dates.push(today);
+    }
+
+    let client = ConvexClient { http, config: cfg };
+    for d in dates {
+        let summary = recompute_daily_summary(db, user_id, &d).await?;
+        client.push_daily_summary(&summary).await?;
+    }
     Ok(())
 }
 

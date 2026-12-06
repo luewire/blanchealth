@@ -455,6 +455,61 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
         assert_eq!(parse_google_health_steps_today(&steps_json, today, "Asia/Jakarta"), 2345);
 
+        // Proto3 JSON variants: string int64 counts, weightGrams, civilTime + utcOffset, top-level interval, minutesAsleep
+        let weight_v4 = serde_json::json!({
+            "dataPoints": [{
+                "name": "users/me/dataTypes/weight/dataPoints/w2",
+                "weight": {
+                    "weightGrams": "72500",
+                    "sampleTime": {
+                        "civilTime": "2026-12-06T07:15:00",
+                        "utcOffset": "25200s"
+                    }
+                }
+            }]
+        });
+        let weights_v4 = parse_google_health_weight_points(&weight_v4);
+        assert_eq!(weights_v4.len(), 1);
+        assert!((weights_v4[0].1 - 72.5).abs() < 0.01);
+
+        let sleep_v4 = serde_json::json!({
+            "dataPoints": [{
+                "name": "users/me/dataTypes/sleep/dataPoints/s2",
+                "sleep": {
+                    "summary": { "minutesAsleep": "412" }
+                },
+                "interval": {
+                    "startTime": "2026-12-05T15:30:00Z",
+                    "endTime": "2026-12-05T23:00:00Z"
+                }
+            }]
+        });
+        let sleeps_v4 = parse_google_health_sleep_points(&sleep_v4);
+        assert_eq!(sleeps_v4.len(), 1);
+        assert_eq!(sleeps_v4[0].3, 412);
+
+        let steps_v4 = serde_json::json!({
+            "dataPoints": [
+                {
+                    "steps": { "count": "1540" },
+                    "interval": { "civilStartTime": "2026-12-06T08:00:00" }
+                },
+                {
+                    "steps": {
+                        "count": "460",
+                        "interval": { "civilStartTime": "2026-12-06T09:00:00" }
+                    }
+                },
+                {
+                    "steps": {
+                        "count": "999",
+                        "interval": { "civilStartTime": "2026-12-05T23:00:00" }
+                    }
+                }
+            ]
+        });
+        assert_eq!(parse_google_health_steps_today(&steps_v4, today, "Asia/Jakarta"), 2000);
+
         // Morning Coach should trigger immediately at 05:35 WIB when sleep data is synced
         let db = setup_test_db().await;
         sqlx::query(
@@ -1003,5 +1058,78 @@ mod tests {
             .await
             .unwrap();
         assert!(crate::db::resolve_user(&db, &ch).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn loads_oauth_tokens_even_when_refresh_token_is_missing_or_empty() {
+        let db = setup_test_db().await;
+        let key = MasterKey::from_bytes(1, [0x55_u8; 32]);
+        let (ct_acc, nonce_acc) = key
+            .encrypt("ya29.valid-access", "1:google_health:access_token")
+            .unwrap();
+        let future_exp = Utc::now().timestamp_millis() + 3_600_000;
+
+        // Kasus 1: refresh_token_enc & nonce_refresh NULL (mis. Google tidak mengirim refresh_token)
+        sqlx::query(
+            "INSERT INTO oauth_connections (user_id, provider, access_token_enc, refresh_token_enc, nonce_access, nonce_refresh, key_version, expires_at)
+             VALUES (1, 'google_health', ?, NULL, ?, NULL, 1, ?)",
+        )
+        .bind(&ct_acc)
+        .bind(&nonce_acc)
+        .bind(future_exp)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let loaded = load_oauth_tokens_with_fallback(&db, UserId(1), "google_health", |c, n, a| {
+            key.decrypt(c, n, a)
+        })
+        .await
+        .unwrap()
+        .expect("token pair");
+        assert_eq!(loaded.access_token, "ya29.valid-access");
+        assert_eq!(loaded.refresh_token, "");
+
+        let http = reqwest::Client::new();
+        let token = crate::providers::google_health::ensure_google_access_token(
+            &db,
+            &http,
+            Some(&key),
+            UserId(1),
+        )
+        .await
+        .unwrap()
+        .expect("access token");
+        assert_eq!(token, "ya29.valid-access");
+
+        // Kasus 2: row legacy dengan X'' kosong pada refresh_token_enc tidak boleh gagal dekripsi
+        sqlx::query(
+            "UPDATE oauth_connections SET refresh_token_enc = X'', nonce_refresh = X'' WHERE user_id = 1 AND provider = 'google_health'",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let loaded_empty_blob =
+            load_oauth_tokens_with_fallback(&db, UserId(1), "google_health", |c, n, a| {
+                key.decrypt(c, n, a)
+            })
+            .await
+            .unwrap()
+            .expect("token pair");
+        assert_eq!(loaded_empty_blob.access_token, "ya29.valid-access");
+        assert_eq!(loaded_empty_blob.refresh_token, "");
+
+        // Kasus 3: sync_now dengan local_user_id <= 0 harus ditolak dengan pesan jelas, bukan FK error
+        let cmd = crate::convex::RemoteCommand {
+            id: "cmd_0".to_owned(),
+            local_user_id: 0,
+            cmd_type: "sync_now".to_owned(),
+            payload_json: "{}".to_owned(),
+            idempotency_key: "k0".to_owned(),
+        };
+        let err = crate::convex::execute_command(&db, &http, Some(&key), None, None, &cmd)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("localUserId"));
     }
 }
