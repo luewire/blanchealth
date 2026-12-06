@@ -12,9 +12,14 @@ Telegram → bot Rust (long polling) → Gemini untuk estimasi → SQLite lokal
 
 ## Cakupan MVP
 
-- `/start`, `/privacy`, `/help`, `/whoami`, `/agree`, `/today`, `/cancel`, `/delete_data`.
+- `/start`, `/privacy`, `/help`, `/whoami`, `/agree`, `/today`, `/week`, `/memory`, `/weight`, `/water`, `/connect_health`, `/sync_health`, `/disconnect_health`, `/ask`, `/daily_report`, `/cancel`, `/delete_data`.
+- Morning Coach hybrid (cek mulai 05:00 WIB dan langsung kirim jika `sleep_records` sudah tersinkron, atau fallback 07:00 WIB) dan laporan harian otomatis (`/daily_report`, default 21:00 WIB) dengan *idempotency log* di SQLite.
+- Integrasi opsional Google Health API v4 (`/connect_health`, `/sync_health`) untuk sinkronisasi berat badan (mis. Fitbit Aria Air), tidur, dan langkah.
+- Food memory otomatis dari riwayat makanan yang sering dikonfirmasi (`/memory`).
+- Tanya jawab nutrisi berbasis data SQLite (`/ask <pertanyaan>` atau pesan pertanyaan langsung).
 - Akses pribadi memakai allowlist ID Telegram.
-- Data makanan hanya disimpan setelah persetujuan dan konfirmasi hasil AI.
+- Data makanan hanya disimpan setelah persetujuan dan konfirmasi hasil AI; catatan `pending` yang tidak dikonfirmasi lebih dari 24 jam dibersihkan otomatis.
+- Setelah konfirmasi simpan, ringkasan total nutrisi hari berjalan langsung ditampilkan.
 - Foto diproses sementara di memori dan tidak disimpan ke SQLite.
 - SQLite diaktifkan dengan foreign keys dan WAL; database diberi permission privat di sistem Unix.
 - Gemini hanya menerima masukan yang dibutuhkan untuk estimasi makanan. Bot tidak membuat diagnosis.
@@ -38,6 +43,7 @@ Gunakan bot **khusus BlancHealth** yang dibuat lewat `@BotFather`; jangan gunaka
    - `GEMINI_API_KEY` dari Google AI Studio.
    - `GEMINI_MODEL` — nama model Gemini yang tersedia pada akunmu.
    - `DATABASE_PATH` — default `./data/blanchealth.db`.
+   - *(Opsional)* `GOOGLE_HEALTH_CLIENT_ID`, `GOOGLE_HEALTH_CLIENT_SECRET`, `GOOGLE_HEALTH_REDIRECT_URI` (default `http://localhost`) — untuk menghubungkan Google Health API / Fitbit via `/connect_health`.
 
 3. Jalankan untuk pengembangan:
 
@@ -47,13 +53,13 @@ Gunakan bot **khusus BlancHealth** yang dibuat lewat `@BotFather`; jangan gunaka
 
 4. Setelah bot menjawab `/whoami`, isi allowlist, restart bot, kirim `/start`, baca `/privacy`, lalu kirim `/agree`.
 
-Kirim foto atau teks makanan, misalnya `nasi, ayam panggang, sayur`. BlancHealth meminta konfirmasi sebelum menyimpan estimasi. Gunakan `/today` untuk ringkasan dan `/delete_data` untuk menghapus profil serta catatan BlancHealth.
+Kiriman foto atau teks makanan, misalnya `nasi, ayam panggang, sayur`. BlancHealth meminta konfirmasi sebelum menyimpan estimasi. Gunakan `/today` untuk ringkasan hari ini, `/week` untuk ringkasan 7 hari terakhir, dan `/delete_data` untuk menghapus profil serta catatan BlancHealth.
 
 ## Menjalankan di VPS
 
 Runtime memakai long polling dan tidak memerlukan webhook. Telegram bot hanya boleh memakai satu mode penerimaan update pada satu waktu. Gunakan token khusus BlancHealth dan pastikan tidak ada webhook lama yang terpasang pada token itu.
 
-Kompilasi di VPS dapat memakai memori lebih tinggi daripada saat bot berjalan. Bangun satu job sekaligus:
+Jika VPS memiliki RAM terbatas (~2 GB) dan juga menjalankan layanan lain, sebaiknya lakukan kompilasi binary release di luar VPS (atau gunakan `CARGO_BUILD_JOBS=1 cargo build --release` hanya jika RAM bebas mencukupi):
 
 ```sh
 CARGO_BUILD_JOBS=1 cargo build --release

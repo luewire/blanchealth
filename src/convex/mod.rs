@@ -1,0 +1,672 @@
+use std::{env, fs, path::Path};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+
+use crate::{
+    ai::validate_gemini_api_key,
+    crypto::{AsymmetricPrivateKey, MasterKey},
+    db::{DailySummaryRow, recompute_daily_summary, user_timezone},
+    domain::{UserId, local_date_for_tz},
+    providers::google_health::sync_google_health_for_user,
+};
+
+pub const ALLOWED_COMMAND_TYPES: &[&str] = &[
+    "sync_now",
+    "disconnect_provider",
+    "validate_secret",
+    "delete_user_data",
+    "refresh_config",
+];
+
+#[derive(Clone)]
+pub struct ConvexWorkerConfig {
+    pub site_url: String,
+    pub worker_token: String,
+    pub worker_id: String,
+}
+
+impl ConvexWorkerConfig {
+    /// Memuat konfigurasi worker dari `CONVEX_SITE_URL` dan token dari
+    /// systemd `LoadCredential` (`CREDENTIALS_DIRECTORY/blanchealth_worker_token`)
+    /// atau fallback env `BLANCHEALTH_WORKER_TOKEN`.
+    pub fn load_optional() -> Result<Option<Self>> {
+        let Some(site_url) = env::var("CONVEX_SITE_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_owned())
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+
+        let token = if let Ok(dir) = env::var("CREDENTIALS_DIRECTORY") {
+            let path = Path::new(&dir).join("blanchealth_worker_token");
+            if path.exists() {
+                Some(fs::read_to_string(&path).with_context(|| {
+                    format!("gagal membaca worker token di {}", path.display())
+                })?)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+        .or_else(|| env::var("BLANCHEALTH_WORKER_TOKEN").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+        let Some(worker_token) = token else {
+            log::warn!("CONVEX_SITE_URL diset, tetapi worker token tidak ditemukan; worker Convex dinonaktifkan.");
+            return Ok(None);
+        };
+
+        let worker_id = env::var("BLANCHEALTH_WORKER_ID")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "vps-1".to_owned());
+
+        Ok(Some(Self {
+            site_url,
+            worker_token,
+            worker_id,
+        }))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCommand {
+    pub id: String,
+    pub local_user_id: i64,
+    #[serde(rename = "type")]
+    pub cmd_type: String,
+    pub payload_json: String,
+    #[allow(dead_code)]
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaimResponse {
+    command: Option<RemoteCommand>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePriority {
+    pub metric: String,
+    pub provider: String,
+    pub rank: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSettings {
+    pub local_user_id: i64,
+    pub timezone: String,
+    pub daily_report_enabled: bool,
+    pub daily_report_hour: i64,
+    pub quiet_hours_start: Option<i64>,
+    pub quiet_hours_end: Option<i64>,
+    pub target_calories: Option<f64>,
+    pub target_protein_grams: Option<f64>,
+    pub target_water_ml: Option<i64>,
+    #[serde(default)]
+    pub source_priorities: Vec<RemotePriority>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingSecret {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub local_user_id: i64,
+    pub kind: String,
+    pub ciphertext_b64: String,
+    #[allow(dead_code)]
+    pub key_version: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct PendingSecretsResponse {
+    secrets: Vec<PendingSecret>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LinkVerifyResponse {
+    ok: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyingOAuthSession {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub local_user_id: i64,
+    pub provider: String,
+    pub code_challenge: String,
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VerifyingOAuthResponse {
+    sessions: Vec<VerifyingOAuthSession>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteChannelEvent {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub channel: String,
+    pub external_user_id: String,
+    #[allow(dead_code)]
+    pub reply_target: Option<String>,
+    #[allow(dead_code)]
+    pub message_type: String,
+    pub payload_text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaimChannelEventsResponse {
+    events: Vec<RemoteChannelEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SettingsResponse {
+    settings: Vec<RemoteSettings>,
+}
+
+pub struct ConvexClient<'a> {
+    pub http: &'a reqwest::Client,
+    pub config: &'a ConvexWorkerConfig,
+}
+
+impl<'a> ConvexClient<'a> {
+    pub async fn send_heartbeat(
+        &self,
+        uptime_sec: u64,
+        queue_depth: usize,
+        memory_bytes: u64,
+    ) -> Result<()> {
+        let body = serde_json::json!({
+            "workerId": self.config.worker_id,
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptimeSec": uptime_sec,
+            "queueDepth": queue_depth,
+            "memoryBytes": memory_bytes,
+        });
+        self.http
+            .post(format!("{}/worker/heartbeat", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn claim_command(&self) -> Result<Option<RemoteCommand>> {
+        let resp: ClaimResponse = self
+            .http
+            .post(format!("{}/worker/commands/claim", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({ "workerId": self.config.worker_id }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(resp.command)
+    }
+
+    pub async fn complete_command(
+        &self,
+        command_id: &str,
+        ok: bool,
+        error_message: Option<&str>,
+    ) -> Result<()> {
+        self.http
+            .post(format!("{}/worker/commands/complete", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({
+                "commandId": command_id,
+                "ok": ok,
+                "errorMessage": error_message,
+            }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn fetch_settings_since(&self, since_ms: i64) -> Result<Vec<RemoteSettings>> {
+        let resp: SettingsResponse = self
+            .http
+            .get(format!(
+                "{}/worker/settings?sinceMs={since_ms}",
+                self.config.site_url
+            ))
+            .bearer_auth(&self.config.worker_token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(resp.settings)
+    }
+
+    pub async fn verify_link_code(
+        &self,
+        code: &str,
+        channel: &str,
+        external_id: &str,
+        local_user_id: i64,
+    ) -> Result<bool> {
+        let resp: LinkVerifyResponse = self
+            .http
+            .post(format!("{}/worker/link/verify", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({
+                "code": code,
+                "channel": channel,
+                "externalId": external_id,
+                "localUserId": local_user_id,
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(resp.ok)
+    }
+
+    pub async fn confirm_login_code(
+        &self,
+        code: &str,
+        external_auth_id: &str,
+        display_name: Option<&str>,
+        local_user_id: i64,
+    ) -> Result<bool> {
+        let resp: LinkVerifyResponse = self
+            .http
+            .post(format!("{}/worker/login/confirm", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({
+                "code": code,
+                "externalAuthId": external_auth_id,
+                "displayName": display_name,
+                "localUserId": local_user_id,
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(resp.ok)
+    }
+
+    pub async fn claim_verifying_oauth_sessions(&self) -> Result<Vec<VerifyingOAuthSession>> {
+        let resp: VerifyingOAuthResponse = self
+            .http
+            .get(format!("{}/worker/oauth/verifying", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(resp.sessions)
+    }
+
+    pub async fn complete_oauth_session(
+        &self,
+        session_id: &str,
+        ok: bool,
+        error: Option<&str>,
+    ) -> Result<()> {
+        self.http
+            .post(format!("{}/worker/oauth/complete", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({
+                "sessionId": session_id,
+                "ok": ok,
+                "error": error,
+            }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn claim_channel_events(&self) -> Result<Vec<RemoteChannelEvent>> {
+        let resp: ClaimChannelEventsResponse = self
+            .http
+            .post(format!(
+                "{}/worker/channel-events/claim",
+                self.config.site_url
+            ))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(resp.events)
+    }
+
+    pub async fn complete_channel_event(&self, event_id: &str, ok: bool) -> Result<()> {
+        self.http
+            .post(format!(
+                "{}/worker/channel-events/complete",
+                self.config.site_url
+            ))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({
+                "eventId": event_id,
+                "ok": ok,
+            }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn fetch_pending_secrets(&self, local_user_id: i64) -> Result<Vec<PendingSecret>> {
+        let resp: PendingSecretsResponse = self
+            .http
+            .get(format!(
+                "{}/worker/secrets/pending?localUserId={local_user_id}",
+                self.config.site_url
+            ))
+            .bearer_auth(&self.config.worker_token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(resp.secrets)
+    }
+
+    pub async fn report_secret_status(
+        &self,
+        secret_id: &str,
+        status: &str,
+        error: Option<&str>,
+    ) -> Result<()> {
+        self.http
+            .post(format!("{}/worker/secrets/report", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({
+                "secretId": secret_id,
+                "status": status,
+                "error": error,
+            }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub async fn push_daily_summary(&self, s: &DailySummaryRow) -> Result<()> {
+        self.http
+            .post(format!("{}/worker/summaries", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({
+                "localUserId": s.local_user_id,
+                "localDate": s.local_date,
+                "caloriesKcal": s.calories_kcal,
+                "proteinGrams": s.protein_grams,
+                "carbsGrams": s.carbs_grams,
+                "fatGrams": s.fat_grams,
+                "waterMl": s.water_ml,
+                "sleepMinutes": s.sleep_minutes,
+                "steps": s.steps,
+                "weightKg": s.weight_kg,
+                "weightSource": s.weight_source,
+                "sleepSource": s.sleep_source,
+                "stepsSource": s.steps_source,
+            }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn replenish_pkce_pool(&self, challenges: &[String]) -> Result<()> {
+        self.http
+            .post(format!("{}/worker/pkce/replenish", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({ "challenges": challenges }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn delete_user_cloud_data(&self, local_user_id: i64) -> Result<()> {
+        self.http
+            .post(format!("{}/worker/users/delete", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({ "localUserId": local_user_id }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+}
+
+pub async fn execute_command(
+    db: &SqlitePool,
+    http: &reqwest::Client,
+    master_key: Option<&MasterKey>,
+    asymmetric_key: Option<&AsymmetricPrivateKey>,
+    convex: Option<&ConvexWorkerConfig>,
+    cmd: &RemoteCommand,
+) -> Result<()> {
+    if !ALLOWED_COMMAND_TYPES.contains(&cmd.cmd_type.as_str()) {
+        log::warn!("Menolak command di luar allowlist: {}", cmd.cmd_type);
+        bail!("Tipe command tidak diizinkan: {}", cmd.cmd_type);
+    }
+
+    let user_id = UserId(cmd.local_user_id);
+    let payload: serde_json::Value =
+        serde_json::from_str(&cmd.payload_json).unwrap_or(serde_json::Value::Null);
+
+    match cmd.cmd_type.as_str() {
+        "sync_now" => {
+            let _ = sync_google_health_for_user(db, http, master_key, user_id).await?;
+            if let Some(cfg) = convex {
+                let tz_name = user_timezone(db, user_id).await?;
+                let today = local_date_for_tz(chrono::Utc::now(), &tz_name)
+                    .format("%Y-%m-%d")
+                    .to_string();
+                let summary = recompute_daily_summary(db, user_id, &today).await?;
+                let client = ConvexClient { http, config: cfg };
+                let _ = client.push_daily_summary(&summary).await;
+            }
+        }
+        "disconnect_provider" => {
+            let provider = payload
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("payload disconnect_provider butuh field provider"))?;
+            sqlx::query("DELETE FROM oauth_connections WHERE user_id = ? AND provider = ?")
+                .bind(user_id)
+                .bind(provider)
+                .execute(db)
+                .await?;
+        }
+        "delete_user_data" => {
+            let confirmed = payload
+                .get("confirmed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !confirmed {
+                bail!("delete_user_data ditolak: membutuhkan confirmed=true dari pengguna");
+            }
+            sqlx::query("DELETE FROM users WHERE user_id = ?")
+                .bind(user_id)
+                .execute(db)
+                .await?;
+            if let Some(cfg) = convex {
+                let client = ConvexClient { http, config: cfg };
+                let _ = client.delete_user_cloud_data(user_id.0).await;
+            }
+        }
+        "refresh_config" => {
+            // Config disinkronkan lewat fetch_settings_since
+        }
+        "validate_secret" => {
+            let Some(cfg) = convex else {
+                bail!("validate_secret butuh koneksi Convex");
+            };
+            let Some(asym) = asymmetric_key else {
+                bail!("asymmetric private key belum dikonfigurasi di VPS");
+            };
+            let client = ConvexClient { http, config: cfg };
+            let pending = client.fetch_pending_secrets(cmd.local_user_id).await?;
+            for secret in pending {
+                match asym.unseal_b64(&secret.ciphertext_b64) {
+                    Ok(plain_key) => match validate_gemini_api_key(http, &plain_key).await {
+                        Ok(()) => {
+                            if let Some(mk) = master_key {
+                                let aad = format!("{}:{}", secret.local_user_id, secret.kind);
+                                let (ct, nonce) = mk.encrypt(&plain_key, &aad)?;
+                                sqlx::query(
+                                    "INSERT INTO user_secrets (user_id, kind, secret_enc, nonce, key_version)
+                                     VALUES (?, ?, ?, ?, ?)
+                                     ON CONFLICT(user_id, kind) DO UPDATE SET
+                                        secret_enc = excluded.secret_enc,
+                                        nonce = excluded.nonce,
+                                        key_version = excluded.key_version,
+                                        updated_at = CAST(unixepoch('now') * 1000 AS INTEGER)",
+                                )
+                                .bind(secret.local_user_id)
+                                .bind(&secret.kind)
+                                .bind(ct)
+                                .bind(nonce)
+                                .bind(mk.version)
+                                .execute(db)
+                                .await?;
+                            }
+                            client.report_secret_status(&secret.id, "valid", None).await?;
+                        }
+                        Err(err) => {
+                            client
+                                .report_secret_status(&secret.id, "invalid", Some(&err.to_string()))
+                                .await?;
+                        }
+                    },
+                    Err(err) => {
+                        client
+                            .report_secret_status(&secret.id, "invalid", Some(&err.to_string()))
+                            .await?;
+                    }
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+pub async fn push_user_today_summary(
+    db: &SqlitePool,
+    http: &reqwest::Client,
+    cfg: &ConvexWorkerConfig,
+    user_id: UserId,
+) -> Result<()> {
+    let tz_name = user_timezone(db, user_id).await?;
+    let today = local_date_for_tz(chrono::Utc::now(), &tz_name)
+        .format("%Y-%m-%d")
+        .to_string();
+    let summary = recompute_daily_summary(db, user_id, &today).await?;
+    let client = ConvexClient { http, config: cfg };
+    client.push_daily_summary(&summary).await?;
+    Ok(())
+}
+
+pub async fn sync_settings_to_sqlite(
+    db: &SqlitePool,
+    items: &[RemoteSettings],
+) -> Result<i64> {
+    let mut max_updated = 0_i64;
+    for s in items {
+        if s.updated_at > max_updated {
+            max_updated = s.updated_at;
+        }
+        let mut tx = db.begin().await?;
+        sqlx::query(
+            "UPDATE users
+             SET timezone = ?,
+                 daily_report_enabled = ?,
+                 daily_report_hour = ?,
+                 quiet_hours_start = ?,
+                 quiet_hours_end = ?
+             WHERE user_id = ?",
+        )
+        .bind(&s.timezone)
+        .bind(if s.daily_report_enabled { 1_i64 } else { 0_i64 })
+        .bind(s.daily_report_hour)
+        .bind(s.quiet_hours_start)
+        .bind(s.quiet_hours_end)
+        .bind(s.local_user_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO user_targets (user_id, target_calories, target_protein_grams, target_water_ml)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+                target_calories = excluded.target_calories,
+                target_protein_grams = excluded.target_protein_grams,
+                target_water_ml = excluded.target_water_ml,
+                updated_at = CAST(unixepoch('now') * 1000 AS INTEGER)",
+        )
+        .bind(s.local_user_id)
+        .bind(s.target_calories)
+        .bind(s.target_protein_grams)
+        .bind(s.target_water_ml)
+        .execute(&mut *tx)
+        .await?;
+
+        if !s.source_priorities.is_empty() {
+            sqlx::query("DELETE FROM source_priorities WHERE user_id = ?")
+                .bind(s.local_user_id)
+                .execute(&mut *tx)
+                .await?;
+            for p in &s.source_priorities {
+                sqlx::query(
+                    "INSERT INTO source_priorities (user_id, metric, provider, rank)
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(s.local_user_id)
+                .bind(&p.metric)
+                .bind(&p.provider)
+                .bind(p.rank)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+    }
+    Ok(max_updated)
+}
+
+pub fn current_rss_bytes() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(statm) = fs::read_to_string("/proc/self/statm")
+            && let Some(pages_str) = statm.split_whitespace().nth(1)
+            && let Ok(pages) = pages_str.parse::<u64>()
+        {
+            return pages * 4096;
+        }
+    }
+    0
+}

@@ -1,0 +1,437 @@
+import { v } from "convex/values";
+import { mutation, query } from "./_generated/server";
+
+const COMMAND_TTL_MS = 10 * 60 * 1000;
+const LINK_CODE_TTL_MS = 10 * 60 * 1000;
+const OAUTH_TTL_MS = 10 * 60 * 1000;
+
+async function requireUser(ctx: any, externalAuthId: string) {
+  const user = await ctx.db
+    .query("users")
+    .withIndex("by_external_auth", (q: any) =>
+      q.eq("externalAuthId", externalAuthId),
+    )
+    .unique();
+  if (!user) {
+    throw new Error("Pengguna tidak ditemukan atau belum diundang ke beta.");
+  }
+  return user;
+}
+
+export const startTelegramLogin = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code = "";
+    for (let i = 0; i < 6; i++) {
+      code += chars[Math.floor(Math.random() * chars.length)];
+    }
+    const expiresAt = now + 10 * 60 * 1000;
+    await ctx.db.insert("loginSessions", {
+      code,
+      status: "waiting",
+      expiresAt,
+      createdAt: now,
+    });
+    return { code, expiresAt };
+  },
+});
+
+export const pollTelegramLogin = query({
+  args: { code: v.string() },
+  handler: async (ctx, { code }) => {
+    const session = await ctx.db
+      .query("loginSessions")
+      .withIndex("by_code", (q) => q.eq("code", code.trim().toUpperCase()))
+      .unique();
+    if (!session) return null;
+    if (session.status === "waiting" && session.expiresAt < Date.now()) {
+      return { status: "expired" as const, externalAuthId: null, registered: false };
+    }
+    if (session.status !== "confirmed" || !session.externalAuthId) {
+      return { status: session.status, externalAuthId: null, registered: false };
+    }
+    const existing = await ctx.db
+      .query("users")
+      .withIndex("by_external_auth", (q) =>
+        q.eq("externalAuthId", session.externalAuthId!),
+      )
+      .unique();
+    return {
+      status: "confirmed" as const,
+      externalAuthId: session.externalAuthId,
+      displayName: session.displayName ?? null,
+      registered: Boolean(existing),
+    };
+  },
+});
+
+export const redeemInvite = mutation({
+  args: {
+    externalAuthId: v.string(),
+    inviteCode: v.string(),
+    displayName: v.optional(v.string()),
+  },
+  handler: async (ctx, { externalAuthId, inviteCode, displayName }) => {
+    const existing = await ctx.db
+      .query("users")
+      .withIndex("by_external_auth", (q) =>
+        q.eq("externalAuthId", externalAuthId),
+      )
+      .unique();
+    if (existing) return existing._id;
+
+    const invite = await ctx.db
+      .query("invites")
+      .withIndex("by_code", (q) => q.eq("code", inviteCode.trim()))
+      .unique();
+    if (!invite || invite.status !== "pending") {
+      throw new Error("Kode undangan beta tidak valid atau sudah dipakai.");
+    }
+
+    const now = Date.now();
+    const userId = await ctx.db.insert("users", {
+      externalAuthId,
+      displayName,
+      timezone: "Asia/Jakarta",
+      primaryChannel: "telegram",
+      role: "user",
+      createdAt: now,
+    });
+    await ctx.db.patch(invite._id, {
+      status: "accepted",
+      acceptedByUserId: userId,
+    });
+    await ctx.db.insert("settings", {
+      userId,
+      localUserId: 0,
+      timezone: "Asia/Jakarta",
+      dailyReportEnabled: true,
+      dailyReportHour: 21,
+      targetCalories: 2000,
+      targetProteinGrams: 100,
+      targetWaterMl: 2000,
+      sourcePriorities: [
+        { metric: "weight", provider: "google_health", rank: 1 },
+        { metric: "sleep", provider: "google_health", rank: 1 },
+        { metric: "steps", provider: "google_health", rank: 1 },
+      ],
+      updatedAt: now,
+    });
+    return userId;
+  },
+});
+
+export const getDashboardState = query({
+  args: { externalAuthId: v.string() },
+  handler: async (ctx, { externalAuthId }) => {
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_external_auth", (q) =>
+        q.eq("externalAuthId", externalAuthId),
+      )
+      .unique();
+    if (!user) return null;
+
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .unique();
+    const identities = await ctx.db
+      .query("channelIdentities")
+      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .collect();
+    const connections = await ctx.db
+      .query("connections")
+      .withIndex("by_user_provider", (q) => q.eq("userId", user._id))
+      .collect();
+    const geminiSecret = await ctx.db
+      .query("secrets")
+      .withIndex("by_user_kind", (q) =>
+        q.eq("userId", user._id).eq("kind", "gemini_api_key"),
+      )
+      .unique();
+    const recentCommands = await ctx.db
+      .query("commands")
+      .withIndex("by_user_created", (q) => q.eq("userId", user._id))
+      .order("desc")
+      .take(10);
+    const summaries = await ctx.db
+      .query("dailySummaries")
+      .withIndex("by_user_date", (q) => q.eq("userId", user._id))
+      .order("desc")
+      .take(14);
+    const heartbeats = await ctx.db.query("workerHeartbeats").take(5);
+
+    return {
+      user,
+      settings,
+      identities,
+      connections,
+      geminiSecret: geminiSecret
+        ? {
+            masked: geminiSecret.masked,
+            status: geminiSecret.status,
+            error: geminiSecret.error,
+            keyVersion: geminiSecret.keyVersion,
+            updatedAt: geminiSecret.updatedAt,
+          }
+        : null,
+      recentCommands,
+      summaries: summaries.reverse(),
+      workerHeartbeat: heartbeats[0] ?? null,
+    };
+  },
+});
+
+export const updateSettings = mutation({
+  args: {
+    externalAuthId: v.string(),
+    timezone: v.string(),
+    dailyReportEnabled: v.boolean(),
+    dailyReportHour: v.number(),
+    quietHoursStart: v.optional(v.number()),
+    quietHoursEnd: v.optional(v.number()),
+    targetCalories: v.optional(v.number()),
+    targetProteinGrams: v.optional(v.number()),
+    targetWaterMl: v.optional(v.number()),
+    sourcePriorities: v.array(
+      v.object({
+        metric: v.string(),
+        provider: v.string(),
+        rank: v.number(),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx, args.externalAuthId);
+    const existing = await ctx.db
+      .query("settings")
+      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .unique();
+    const now = Date.now();
+    const patch = {
+      timezone: args.timezone,
+      dailyReportEnabled: args.dailyReportEnabled,
+      dailyReportHour: args.dailyReportHour,
+      quietHoursStart: args.quietHoursStart,
+      quietHoursEnd: args.quietHoursEnd,
+      targetCalories: args.targetCalories,
+      targetProteinGrams: args.targetProteinGrams,
+      targetWaterMl: args.targetWaterMl,
+      sourcePriorities: args.sourcePriorities,
+      updatedAt: now,
+    };
+    if (existing) {
+      await ctx.db.patch(existing._id, patch);
+    } else {
+      await ctx.db.insert("settings", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        ...patch,
+      });
+    }
+    return { ok: true, updatedAt: now };
+  },
+});
+
+export const enqueueCommand = mutation({
+  args: {
+    externalAuthId: v.string(),
+    type: v.union(
+      v.literal("sync_now"),
+      v.literal("disconnect_provider"),
+      v.literal("validate_secret"),
+      v.literal("delete_user_data"),
+      v.literal("refresh_config"),
+    ),
+    payloadJson: v.string(),
+    idempotencyKey: v.string(),
+  },
+  handler: async (ctx, { externalAuthId, type, payloadJson, idempotencyKey }) => {
+    const user = await requireUser(ctx, externalAuthId);
+    const existing = await ctx.db
+      .query("commands")
+      .withIndex("by_idempotency", (q) => q.eq("idempotencyKey", idempotencyKey))
+      .unique();
+    if (existing) return existing._id;
+
+    const now = Date.now();
+    return await ctx.db.insert("commands", {
+      userId: user._id,
+      localUserId: user.localUserId ?? 0,
+      type,
+      payloadJson,
+      idempotencyKey,
+      status: "pending",
+      attempts: 0,
+      maxAttempts: 3,
+      ttlExpiresAt: now + COMMAND_TTL_MS,
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+});
+
+export const createLinkCode = mutation({
+  args: {
+    externalAuthId: v.string(),
+    channel: v.union(
+      v.literal("telegram"),
+      v.literal("whatsapp"),
+      v.literal("line"),
+    ),
+  },
+  handler: async (ctx, { externalAuthId, channel }) => {
+    const user = await requireUser(ctx, externalAuthId);
+    const now = Date.now();
+    const randomPart = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const code = `BH-${randomPart}`;
+    await ctx.db.insert("linkCodes", {
+      userId: user._id,
+      localUserId: user.localUserId,
+      channel,
+      code,
+      used: false,
+      expiresAt: now + LINK_CODE_TTL_MS,
+      createdAt: now,
+    });
+    return { code, expiresAt: now + LINK_CODE_TTL_MS };
+  },
+});
+
+export const storeSecret = mutation({
+  args: {
+    externalAuthId: v.string(),
+    ciphertextB64: v.string(),
+    keyVersion: v.number(),
+    masked: v.string(),
+  },
+  handler: async (ctx, { externalAuthId, ciphertextB64, keyVersion, masked }) => {
+    const user = await requireUser(ctx, externalAuthId);
+    const now = Date.now();
+    const existing = await ctx.db
+      .query("secrets")
+      .withIndex("by_user_kind", (q) =>
+        q.eq("userId", user._id).eq("kind", "gemini_api_key"),
+      )
+      .unique();
+
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        ciphertextB64,
+        keyVersion,
+        masked,
+        status: "pending",
+        error: undefined,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert("secrets", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        kind: "gemini_api_key",
+        ciphertextB64,
+        keyVersion,
+        masked,
+        status: "pending",
+        updatedAt: now,
+      });
+    }
+
+    await ctx.db.insert("commands", {
+      userId: user._id,
+      localUserId: user.localUserId ?? 0,
+      type: "validate_secret",
+      payloadJson: JSON.stringify({ kind: "gemini_api_key" }),
+      idempotencyKey: `validate_secret:${user._id}:${now}`,
+      status: "pending",
+      attempts: 0,
+      maxAttempts: 3,
+      ttlExpiresAt: now + COMMAND_TTL_MS,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { ok: true };
+  },
+});
+
+export const deleteSecret = mutation({
+  args: { externalAuthId: v.string() },
+  handler: async (ctx, { externalAuthId }) => {
+    const user = await requireUser(ctx, externalAuthId);
+    const existing = await ctx.db
+      .query("secrets")
+      .withIndex("by_user_kind", (q) =>
+        q.eq("userId", user._id).eq("kind", "gemini_api_key"),
+      )
+      .unique();
+    if (existing) {
+      await ctx.db.delete(existing._id);
+    }
+    return { ok: true };
+  },
+});
+
+export const startOAuthSession = mutation({
+  args: {
+    externalAuthId: v.string(),
+    provider: v.string(),
+    state: v.string(),
+  },
+  handler: async (ctx, { externalAuthId, provider, state }) => {
+    const user = await requireUser(ctx, externalAuthId);
+    const pooled = await ctx.db
+      .query("pkcePool")
+      .withIndex("by_consumed", (q) => q.eq("consumed", false))
+      .first();
+    if (!pooled) {
+      throw new Error(
+        "Kumpulan PKCE dari VPS belum tersedia (worker mungkin sedang offline).",
+      );
+    }
+    await ctx.db.patch(pooled._id, { consumed: true });
+
+    const now = Date.now();
+    await ctx.db.insert("oauthSessions", {
+      userId: user._id,
+      localUserId: user.localUserId ?? 0,
+      provider,
+      state,
+      codeChallenge: pooled.challenge,
+      status: "waiting",
+      expiresAt: now + OAUTH_TTL_MS,
+      createdAt: now,
+    });
+    return { codeChallenge: pooled.challenge };
+  },
+});
+
+export const recordOAuthCallbackCode = mutation({
+  args: {
+    state: v.string(),
+    code: v.string(),
+  },
+  handler: async (ctx, { state, code }) => {
+    const session = await ctx.db
+      .query("oauthSessions")
+      .withIndex("by_state", (q) => q.eq("state", state))
+      .unique();
+    if (!session || session.status !== "waiting") {
+      throw new Error("State OAuth tidak valid atau sudah digunakan.");
+    }
+    if (session.expiresAt < Date.now()) {
+      await ctx.db.patch(session._id, {
+        status: "timeout",
+        error: "Sesi OAuth kedaluwarsa.",
+      });
+      throw new Error("Sesi OAuth sudah kedaluwarsa.");
+    }
+    await ctx.db.patch(session._id, {
+      code,
+      status: "verifying",
+    });
+    return { ok: true, provider: session.provider };
+  },
+});

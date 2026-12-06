@@ -1,0 +1,609 @@
+use anyhow::{Result, anyhow};
+use chrono::Utc;
+use futures_util::StreamExt;
+use teloxide::{
+    net::Download,
+    prelude::*,
+    types::{CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message},
+};
+
+use crate::{
+    ai::{analyze_food, answer_health_question},
+    channels::NeutralButton,
+    config::{AppState, MAX_PHOTO_BYTES, MAX_TEXT_BYTES, is_allowed},
+    convex::{ConvexClient, push_user_today_summary},
+    db::{
+        cleanup_stale_pending, configure_daily_report, food_memory_items, food_memory_report,
+        get_or_create_user_for_channel, log_water, log_weight, resolve_user, today_summary,
+        today_totals, user_timezone, weekly_summary,
+    },
+    domain::{
+        Channel, ChannelRef, first_command, format_estimate, is_confirmation,
+        is_health_question, local_date_for_tz, onboarding_text,
+    },
+    providers::google_health::{handle_connect_health, sync_google_health_for_user},
+};
+
+pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> Result<()> {
+    if !message.chat.is_private() {
+        return Ok(());
+    }
+    let Some(from) = message.from.as_ref() else {
+        return Ok(());
+    };
+    let telegram_user_id = from.id.0 as i64;
+    let chat_id = message.chat.id.0;
+    let channel_ref = ChannelRef {
+        channel: Channel::Telegram,
+        external_id: telegram_user_id.to_string(),
+        reply_target: Some(chat_id.to_string()),
+    };
+    let text = message.text().unwrap_or_default().trim();
+    let command = first_command(text);
+
+    if command == Some("/whoami") {
+        reply(
+            bot,
+            message,
+            &format!("Telegram user ID kamu: {telegram_user_id}"),
+        )
+        .await?;
+        return Ok(());
+    }
+    let login_arg = if command == Some("/start") {
+        text.strip_prefix("/start")
+            .map(str::trim)
+            .and_then(|arg| {
+                arg.strip_prefix("login_").or_else(|| {
+                    (arg.len() == 6 && arg.chars().all(|c| c.is_ascii_alphanumeric()))
+                        .then_some(arg)
+                })
+            })
+    } else if command == Some("/login") {
+        text.strip_prefix("/login")
+            .map(str::trim)
+            .filter(|arg| !arg.is_empty())
+    } else {
+        None
+    };
+
+    if let Some(login_code) = login_arg
+        && let Some(convex_cfg) = state.convex.as_ref()
+    {
+            let display_name = [Some(from.first_name.as_str()), from.last_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let uid = get_or_create_user_for_channel(
+                &state.db,
+                &channel_ref,
+                Some(&display_name),
+                Utc::now().timestamp_millis(),
+                "Asia/Jakarta",
+            )
+            .await?;
+            let client = ConvexClient {
+                http: &state.http,
+                config: convex_cfg,
+            };
+            let ok = client
+                .confirm_login_code(
+                    login_code.trim(),
+                    &telegram_user_id.to_string(),
+                    Some(&display_name),
+                    uid.0,
+                )
+                .await?;
+            let msg = if ok {
+                "Login dashboard BlancHealth terkonfirmasi! Silakan kembali ke browser Anda."
+            } else {
+                "Kode login tidak valid atau sudah kedaluwarsa. Buat kode baru di dashboard."
+            };
+            reply(bot, message, msg).await?;
+            return Ok(());
+    }
+
+    if matches!(command, Some("/start" | "/privacy" | "/help")) {
+        reply(bot, message, onboarding_text(command.unwrap_or("/start"))).await?;
+        return Ok(());
+    }
+    if !is_allowed(telegram_user_id) {
+        reply(
+            bot,
+            message,
+            "BlancHealth masih dalam pengaturan pribadi. Akun ini belum diizinkan.",
+        )
+        .await?;
+        return Ok(());
+    }
+
+    if command == Some("/link") {
+        let code = text.strip_prefix("/link").unwrap_or("").trim();
+        if code.is_empty() {
+            reply(bot, message, "Gunakan format: /link <KODE_DARI_DASHBOARD>").await?;
+            return Ok(());
+        }
+        let Some(convex_cfg) = state.convex.as_ref() else {
+            reply(
+                bot,
+                message,
+                "Fitur pairing dashboard belum aktif (CONVEX_SITE_URL belum dikonfigurasi).",
+            )
+            .await?;
+            return Ok(());
+        };
+        let display_name = [Some(from.first_name.as_str()), from.last_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let uid = get_or_create_user_for_channel(
+            &state.db,
+            &channel_ref,
+            Some(&display_name),
+            Utc::now().timestamp_millis(),
+            "Asia/Jakarta",
+        )
+        .await?;
+        let client = ConvexClient {
+            http: &state.http,
+            config: convex_cfg,
+        };
+        let ok = client
+            .verify_link_code(code, "telegram", &telegram_user_id.to_string(), uid.0)
+            .await?;
+        if ok {
+            reply(
+                bot,
+                message,
+                "Akun Telegram berhasil ditautkan ke dashboard BlancHealth!",
+            )
+            .await?;
+        } else {
+            reply(
+                bot,
+                message,
+                "Kode pairing tidak valid atau sudah kedaluwarsa. Buat kode baru di dashboard.",
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+
+    if command == Some("/agree") {
+        let display_name = [Some(from.first_name.as_str()), from.last_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let uid = get_or_create_user_for_channel(
+            &state.db,
+            &channel_ref,
+            Some(&display_name),
+            Utc::now().timestamp_millis(),
+            "Asia/Jakarta",
+        )
+        .await?;
+        sqlx::query("UPDATE users SET display_name = ?, consented_at = ? WHERE user_id = ?")
+            .bind(&display_name)
+            .bind(Utc::now().timestamp_millis())
+            .bind(uid)
+            .execute(&state.db)
+            .await?;
+        reply(bot, message, "Persetujuan tersimpan. Kirim deskripsi atau foto makanan untuk mulai mencatat. Gunakan /today untuk ringkasan dan /delete_data untuk menghapus catatan.").await?;
+        return Ok(());
+    }
+
+    let Some(user_id) = resolve_user(&state.db, &channel_ref).await? else {
+        reply(
+            bot,
+            message,
+            "Sebelum mencatat data, baca /privacy lalu kirim /agree jika setuju.",
+        )
+        .await?;
+        return Ok(());
+    };
+
+    match command {
+        Some("/today") => {
+            reply(
+                bot,
+                message,
+                &today_summary(&state.db, user_id).await?,
+            )
+            .await?;
+            return Ok(());
+        }
+        Some("/week") => {
+            reply(
+                bot,
+                message,
+                &weekly_summary(&state.db, user_id).await?,
+            )
+            .await?;
+            return Ok(());
+        }
+        Some("/memory") => {
+            reply(
+                bot,
+                message,
+                &food_memory_report(&state.db, user_id).await?,
+            )
+            .await?;
+            return Ok(());
+        }
+        Some("/ask") => {
+            let question = text.strip_prefix("/ask").unwrap_or("").trim();
+            if question.is_empty() {
+                reply(
+                    bot,
+                    message,
+                    "Kirim pertanyaan setelah /ask, misalnya: /ask berapa protein yang sudah aku konsumsi hari ini?",
+                )
+                .await?;
+                return Ok(());
+            }
+            let answer = answer_health_question(&state.db, &state.http, user_id, question).await?;
+            reply(bot, message, &answer).await?;
+            return Ok(());
+        }
+        Some("/daily_report") => {
+            let arg = text.strip_prefix("/daily_report").unwrap_or("").trim();
+            let response = configure_daily_report(&state.db, user_id, arg).await?;
+            reply(bot, message, &response).await?;
+            return Ok(());
+        }
+        Some("/weight") => {
+            let arg = text.strip_prefix("/weight").unwrap_or("").trim();
+            let response = log_weight(&state.db, user_id, arg).await?;
+            if let Some(cfg) = state.convex.as_ref() {
+                let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
+            }
+            reply(bot, message, &response).await?;
+            return Ok(());
+        }
+        Some("/water") => {
+            let arg = text.strip_prefix("/water").unwrap_or("").trim();
+            let response = log_water(&state.db, user_id, arg).await?;
+            if let Some(cfg) = state.convex.as_ref() {
+                let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
+            }
+            reply(bot, message, &response).await?;
+            return Ok(());
+        }
+        Some("/connect_health") => {
+            let arg = text.strip_prefix("/connect_health").unwrap_or("").trim();
+            let response = handle_connect_health(
+                &state.db,
+                &state.http,
+                state.master_key.as_ref(),
+                user_id,
+                arg,
+            )
+            .await?;
+            reply(bot, message, &response).await?;
+            return Ok(());
+        }
+        Some("/sync_health") => {
+            let response = sync_google_health_for_user(
+                &state.db,
+                &state.http,
+                state.master_key.as_ref(),
+                user_id,
+            )
+            .await?;
+            if let Some(cfg) = state.convex.as_ref() {
+                let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
+            }
+            reply(bot, message, &response).await?;
+            return Ok(());
+        }
+        Some("/disconnect_health") => {
+            sqlx::query("DELETE FROM oauth_connections WHERE user_id = ? AND provider = 'google_health'")
+                .bind(user_id)
+                .execute(&state.db)
+                .await?;
+            reply(bot, message, "Koneksi Google Health diputuskan.").await?;
+            return Ok(());
+        }
+        Some("/delete_data") => {
+            sqlx::query("DELETE FROM users WHERE user_id = ?")
+                .bind(user_id)
+                .execute(&state.db)
+                .await?;
+            reply(bot, message, "Profil dan catatan makanan BlancHealth sudah dihapus. Pesan yang tersimpan di riwayat Telegram tetap dikelola oleh Telegram.").await?;
+            return Ok(());
+        }
+        Some("/cancel") => {
+            cleanup_stale_pending(&state.db, user_id, Utc::now().timestamp_millis()).await?;
+            let result = sqlx::query(
+                "DELETE FROM meals WHERE id = (SELECT id FROM meals WHERE user_id = ? \
+                 AND status = 'pending' ORDER BY created_at DESC LIMIT 1)",
+            )
+            .bind(user_id)
+            .execute(&state.db)
+            .await?;
+            let text = if result.rows_affected() > 0 {
+                "Catatan makanan yang menunggu konfirmasi dibatalkan."
+            } else {
+                "Tidak ada catatan yang menunggu konfirmasi."
+            };
+            reply(bot, message, text).await?;
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    if is_confirmation(text) {
+        let now_ms = Utc::now().timestamp_millis();
+        cleanup_stale_pending(&state.db, user_id, now_ms).await?;
+        let mut tx = state.db.begin().await?;
+        let pending = sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, name FROM meals WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let name = if let Some((id, name)) = pending {
+            sqlx::query("UPDATE meals SET status = 'confirmed' WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            Some(name)
+        } else {
+            None
+        };
+        tx.commit().await?;
+        let response = if let Some(food) = name {
+            if let Some(cfg) = state.convex.as_ref() {
+                let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
+            }
+            let totals = today_totals(&state.db, user_id, Utc::now()).await?;
+            format!(
+                "Tersimpan: {food}.\nTotal hari ini: ~{} kkal · protein {} g · karbohidrat {} g · lemak {} g.\nGunakan /today untuk detail atau /week untuk tren mingguan.",
+                totals[0].round() as i64,
+                totals[1].round() as i64,
+                totals[2].round() as i64,
+                totals[3].round() as i64,
+            )
+        } else {
+            "Belum ada catatan yang menunggu konfirmasi.".to_owned()
+        };
+        reply(bot, message, &response).await?;
+        return Ok(());
+    }
+
+    if text.is_empty() && message.photo().is_none() {
+        reply(
+            bot,
+            message,
+            "Kirim teks atau foto makanan, atau gunakan /help untuk melihat perintah.",
+        )
+        .await?;
+        return Ok(());
+    }
+    if text.len() > MAX_TEXT_BYTES {
+        reply(
+            bot,
+            message,
+            "Teks terlalu panjang. Coba kirim deskripsi yang lebih singkat.",
+        )
+        .await?;
+        return Ok(());
+    }
+
+    if message.photo().is_none() && is_health_question(text) {
+        let answer = answer_health_question(&state.db, &state.http, user_id, text).await?;
+        reply(bot, message, &answer).await?;
+        return Ok(());
+    }
+
+    let _photo_permit = if message.photo().is_some() {
+        match state.photo_semaphore.try_acquire() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                reply(
+                    bot,
+                    message,
+                    "Antrean pemrosesan foto sedang penuh. Coba kirim ulang beberapa detik lagi.",
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
+
+    reply(bot, message, "Sedang memperkirakan makanan dan nutrisinya…").await?;
+    let photo = if let Some(media_photo) = message.photo() {
+        let Some(largest) = media_photo.last() else {
+            reply(bot, message, "Foto tidak terbaca. Coba kirim ulang.").await?;
+            return Ok(());
+        };
+        if largest.file.size as usize > MAX_PHOTO_BYTES {
+            reply(
+                bot,
+                message,
+                "Ukuran foto maksimal MVP adalah 8 MiB. Coba kirim foto yang lebih kecil.",
+            )
+            .await?;
+            return Ok(());
+        }
+        Some(download_photo(bot, &largest.file.id).await?)
+    } else {
+        None
+    };
+
+    let description = if !text.is_empty() {
+        text
+    } else {
+        message.caption().unwrap_or("")
+    };
+    let memory_hints = food_memory_items(&state.db, user_id, 8).await?;
+    let estimate =
+        analyze_food(&state.http, description, photo.as_deref(), &memory_hints).await?;
+    if !estimate.is_food {
+        reply(bot, message, "Saya belum bisa mengenali makanan dari pesan itu. Kirim nama makanan atau foto yang lebih jelas.").await?;
+        return Ok(());
+    }
+
+    let now_utc = Utc::now();
+    let now_ms = now_utc.timestamp_millis();
+    let tz_name = user_timezone(&state.db, user_id).await?;
+    let local_date = local_date_for_tz(now_utc, &tz_name)
+        .format("%Y-%m-%d")
+        .to_string();
+    cleanup_stale_pending(&state.db, user_id, now_ms).await?;
+    let inserted = sqlx::query(
+        "INSERT INTO meals (user_id, source_chat_id, source_message_id, name, portion, calories_kcal, \
+         protein_grams, carbohydrate_grams, fat_grams, confidence, status, created_at, local_date, tz) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) ON CONFLICT(source_chat_id, source_message_id) DO NOTHING",
+    )
+    .bind(user_id)
+    .bind(chat_id)
+    .bind(message.id.0)
+    .bind(&estimate.name)
+    .bind(&estimate.portion)
+    .bind(estimate.calories_kcal)
+    .bind(estimate.protein_grams)
+    .bind(estimate.carbohydrate_grams)
+    .bind(estimate.fat_grams)
+    .bind(estimate.confidence)
+    .bind(now_ms)
+    .bind(&local_date)
+    .bind(&tz_name)
+    .execute(&state.db)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Ok(());
+    }
+    let meal_id = inserted.last_insert_rowid();
+    let buttons = vec![
+        NeutralButton {
+            label: "Simpan".to_owned(),
+            callback_data: format!("meal:confirm:{meal_id}"),
+        },
+        NeutralButton {
+            label: "Batal".to_owned(),
+            callback_data: format!("meal:cancel:{meal_id}"),
+        },
+    ];
+    reply_with_buttons(bot, message, &format_estimate(&estimate), &buttons).await?;
+    Ok(())
+}
+
+pub async fn handle_callback_query(
+    bot: &Bot,
+    q: &CallbackQuery,
+    state: &AppState,
+) -> Result<()> {
+    let Some(data) = q.data.as_deref() else {
+        return Ok(());
+    };
+    let telegram_user_id = q.from.id.0 as i64;
+    let channel_ref = ChannelRef {
+        channel: Channel::Telegram,
+        external_id: telegram_user_id.to_string(),
+        reply_target: q.message.as_ref().map(|m| m.chat().id.0.to_string()),
+    };
+    let Some(user_id) = resolve_user(&state.db, &channel_ref).await? else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+
+    let response_text = if let Some(id_str) = data.strip_prefix("meal:confirm:") {
+        let Ok(meal_id) = id_str.parse::<i64>() else {
+            return Ok(());
+        };
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT name FROM meals WHERE id = ? AND user_id = ? AND status = 'pending'",
+        )
+        .bind(meal_id)
+        .bind(user_id)
+        .fetch_optional(&state.db)
+        .await?;
+        if let Some((food,)) = row {
+            sqlx::query("UPDATE meals SET status = 'confirmed' WHERE id = ?")
+                .bind(meal_id)
+                .execute(&state.db)
+                .await?;
+            if let Some(cfg) = state.convex.as_ref() {
+                let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
+            }
+            let totals = today_totals(&state.db, user_id, Utc::now()).await?;
+            format!(
+                "Tersimpan: {food}.\nTotal hari ini: ~{} kkal · protein {} g · karbohidrat {} g · lemak {} g.",
+                totals[0].round() as i64,
+                totals[1].round() as i64,
+                totals[2].round() as i64,
+                totals[3].round() as i64,
+            )
+        } else {
+            "Catatan sudah diproses atau dibatalkan.".to_owned()
+        }
+    } else if let Some(id_str) = data.strip_prefix("meal:cancel:") {
+        let Ok(meal_id) = id_str.parse::<i64>() else {
+            return Ok(());
+        };
+        let res = sqlx::query("DELETE FROM meals WHERE id = ? AND user_id = ? AND status = 'pending'")
+            .bind(meal_id)
+            .bind(user_id)
+            .execute(&state.db)
+            .await?;
+        if res.rows_affected() > 0 {
+            "Catatan makanan dibatalkan.".to_owned()
+        } else {
+            "Catatan sudah diproses atau tidak ditemukan.".to_owned()
+        }
+    } else {
+        return Ok(());
+    };
+
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    if let Some(msg) = q.message.as_ref() {
+        let _ = bot.send_message(msg.chat().id, response_text).await;
+    }
+    Ok(())
+}
+
+async fn reply_with_buttons(
+    bot: &Bot,
+    message: &Message,
+    text: &str,
+    buttons: &[NeutralButton],
+) -> Result<()> {
+    let row: Vec<InlineKeyboardButton> = buttons
+        .iter()
+        .map(|b| InlineKeyboardButton::callback(b.label.clone(), b.callback_data.clone()))
+        .collect();
+    let keyboard = InlineKeyboardMarkup::new(vec![row]);
+    bot.send_message(message.chat.id, text.chars().take(4000).collect::<String>())
+        .reply_markup(keyboard)
+        .await?;
+    Ok(())
+}
+
+async fn download_photo(bot: &Bot, file_id: &teloxide::types::FileId) -> Result<Vec<u8>> {
+    let file = bot.get_file(file_id.clone()).await?;
+    let mut stream = bot.download_file_stream(&file.path);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if bytes.len() + chunk.len() > MAX_PHOTO_BYTES {
+            return Err(anyhow!("photo exceeds the 8 MiB limit"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err(anyhow!("empty photo received"));
+    }
+    Ok(bytes)
+}
+
+async fn reply(bot: &Bot, message: &Message, text: &str) -> Result<()> {
+    bot.send_message(message.chat.id, text.chars().take(4000).collect::<String>())
+        .await?;
+    Ok(())
+}
