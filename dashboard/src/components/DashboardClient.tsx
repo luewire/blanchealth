@@ -1006,6 +1006,12 @@ export default function DashboardClient() {
         {/* SCREEN 4: PERANGKAT */}
         {tab === "perangkat" && (
           <div className="space-y-6">
+            {state.recentCommands[0]?.status === "failed" &&
+              state.recentCommands[0]?.lastError && (
+                <div role="alert" className="bh-alert bh-alert--danger">
+                  Sinkronisasi terakhir gagal: {state.recentCommands[0].lastError}
+                </div>
+              )}
             <div className="grid gap-4 md:grid-cols-3">
               {[
                 { id: "google_health", name: "Google Health / Fitbit", metrics: "Tidur, langkah, berat" },

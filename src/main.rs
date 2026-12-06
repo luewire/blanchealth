@@ -362,13 +362,14 @@ mod tests {
         let h2 = log_water(&db, uid, "300").await.unwrap();
         assert!(h2.contains("550 ml"));
 
+        let today_jkt = Utc::now().with_timezone(&Jakarta).date_naive();
         let early = Jakarta
-            .with_ymd_and_hms(2026, 12, 6, 5, 30, 0)
+            .from_local_datetime(&today_jkt.and_hms_opt(5, 30, 0).unwrap())
             .single()
             .unwrap()
             .with_timezone(&Utc);
         let fallback = Jakarta
-            .with_ymd_and_hms(2026, 12, 6, 7, 5, 0)
+            .from_local_datetime(&today_jkt.and_hms_opt(7, 5, 0).unwrap())
             .single()
             .unwrap()
             .with_timezone(&Utc);
@@ -387,7 +388,10 @@ mod tests {
         else {
             panic!("expected morning coach Send decision");
         };
-        assert_eq!(idempotency_key, "morning_coach:1:2026-12-06");
+        assert_eq!(
+            idempotency_key,
+            format!("morning_coach:1:{}", today_jkt.format("%Y-%m-%d"))
+        );
         assert!(message.contains("69.5 kg"));
         assert!(message.contains("belum tersinkron"));
 

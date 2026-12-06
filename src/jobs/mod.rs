@@ -189,8 +189,12 @@ async fn exchange_pkce_oauth_session(
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(form_body)
         .send()
-        .await?
-        .error_for_status()?;
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("Google token exchange {status}: {err_body}");
+    }
     let json_val: serde_json::Value = resp.json().await?;
     let access_token = json_val
         .get("access_token")
@@ -238,6 +242,20 @@ async fn exchange_pkce_oauth_session(
         .bind(&s.code_challenge)
         .execute(&state.db)
         .await;
+
+    let uid = crate::domain::UserId(s.local_user_id);
+    if let Err(err) = crate::providers::google_health::sync_google_health_for_user(
+        &state.db,
+        &state.http,
+        state.master_key.as_ref(),
+        uid,
+    )
+    .await
+    {
+        log::warn!("Initial PKCE Google Health sync failed for user {uid}: {err:#}");
+    } else if let Some(cfg) = state.convex.as_ref() {
+        let _ = crate::convex::push_user_today_summary(&state.db, &state.http, cfg, uid).await;
+    }
     Ok(())
 }
 

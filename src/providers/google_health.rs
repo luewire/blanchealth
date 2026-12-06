@@ -85,15 +85,24 @@ impl<'a> WearableProvider for GoogleHealthProvider<'a> {
                     Ok(FetchPage { records, next_cursor })
                 }
                 Metric::Steps => {
+                    let today_local = local_date_for_tz(now_utc, tz_name);
+                    let today_str = today_local.format("%Y-%m-%d").to_string();
+                    let mut url = reqwest::Url::parse(
+                        "https://health.googleapis.com/v4/users/me/dataTypes/steps/dataPoints",
+                    )?;
+                    url.query_pairs_mut()
+                        .append_pair("pageSize", "1000")
+                        .append_pair(
+                            "filter",
+                            &format!("steps.interval.civil_start_time >= \"{today_str}T00:00:00\""),
+                        );
                     let payload = fetch_google_health_json(
                         self.http,
                         access_token,
-                        "https://health.googleapis.com/v4/users/me/dataTypes/steps/dataPoints?pageSize=100",
+                        url.as_str(),
                     )
                     .await?;
-                    let today_local = local_date_for_tz(now_utc, tz_name);
                     let steps = parse_google_health_steps_today(&payload, today_local, tz_name);
-                    let today_str = today_local.format("%Y-%m-%d").to_string();
                     let raw = serde_json::to_string(&payload).ok();
                     Ok(FetchPage {
                         records: vec![CanonicalRecord::Steps {
@@ -377,9 +386,19 @@ pub fn parse_google_health_steps_today(
         return 0;
     };
     let tz = parse_tz(tz_name);
+    let today_prefix = today_local.format("%Y-%m-%d").to_string();
     let mut total = 0_i64;
     for p in points {
         let count = p.pointer("/steps/count").and_then(|v| v.as_i64()).unwrap_or(0);
+        if let Some(civil) = p
+            .pointer("/steps/interval/civilStartTime")
+            .and_then(|v| v.as_str())
+        {
+            if civil.starts_with(&today_prefix) {
+                total += count;
+            }
+            continue;
+        }
         let start_str = p.pointer("/steps/interval/startTime").and_then(|v| v.as_str());
         if let Some(s) = start_str
             && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s)
