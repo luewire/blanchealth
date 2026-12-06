@@ -183,6 +183,18 @@ export default function DashboardClient() {
     if (t && ["beranda", "perangkat", "kanal", "target", "akun"].includes(t)) {
       setTab(t);
     }
+    const oauthStatus = params.get("oauth");
+    const oauthProvider = params.get("provider");
+    if (oauthStatus === "verifying") {
+      setTab("perangkat");
+      setNotice(`Menyelesaikan otorisasi ${oauthProvider ?? "perangkat"} dengan server pribadi…`);
+      window.history.replaceState({}, "", "/?tab=perangkat");
+    } else if (oauthStatus === "failed") {
+      setTab("perangkat");
+      const reason = params.get("reason") ?? "dibatalkan";
+      setError(`Otorisasi ${oauthProvider ?? "perangkat"} gagal (${reason}).`);
+      window.history.replaceState({}, "", "/?tab=perangkat");
+    }
   }, []);
 
   function toggleTheme() {
@@ -363,6 +375,82 @@ export default function DashboardClient() {
       setError(e instanceof Error ? e.message : "Gagal menyimpan kunci.");
     } finally {
       setSecretBusy(false);
+    }
+  }
+
+  async function handleConnectProvider(providerId: string) {
+    setError(null);
+    setNotice(null);
+    if (demoMode) {
+      setNotice(`Koneksi ${providerId} disimulasikan pada mode demo.`);
+      return;
+    }
+
+    const clientIds: Record<string, string | undefined> = {
+      google_health: process.env.NEXT_PUBLIC_GOOGLE_HEALTH_CLIENT_ID,
+      whoop: process.env.NEXT_PUBLIC_WHOOP_CLIENT_ID,
+      garmin_agg: process.env.NEXT_PUBLIC_GARMIN_CLIENT_ID,
+    };
+    const clientId = clientIds[providerId];
+    if (!clientId) {
+      if (providerId === "google_health") {
+        setError(
+          "OAuth web Google Health belum dikonfigurasi (NEXT_PUBLIC_GOOGLE_HEALTH_CLIENT_ID belum diisi). Gunakan perintah /connect_health langsung di @blanchealthbot untuk menghubungkan.",
+        );
+      } else {
+        setError(
+          `Integrasi OAuth ${providerId} belum dikonfigurasi di environment dashboard.`,
+        );
+      }
+      return;
+    }
+
+    try {
+      const oauthState =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const client = getConvexClient();
+      const { codeChallenge } = (await client.mutation(
+        anyApi.dashboard.startOAuthSession,
+        {
+          externalAuthId: authId,
+          provider: providerId,
+          state: oauthState,
+        },
+      )) as { codeChallenge: string };
+
+      const redirectUri = `${window.location.origin}/api/oauth/${providerId}/callback`;
+      if (providerId === "google_health") {
+        const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+        authUrl.searchParams.set("client_id", clientId);
+        authUrl.searchParams.set("redirect_uri", redirectUri);
+        authUrl.searchParams.set("response_type", "code");
+        authUrl.searchParams.set(
+          "scope",
+          "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly https://www.googleapis.com/auth/googlehealth.sleep.readonly https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
+        );
+        authUrl.searchParams.set("access_type", "offline");
+        authUrl.searchParams.set("prompt", "consent");
+        authUrl.searchParams.set("state", oauthState);
+        authUrl.searchParams.set("code_challenge", codeChallenge);
+        authUrl.searchParams.set("code_challenge_method", "S256");
+        window.location.href = authUrl.toString();
+      } else if (providerId === "whoop") {
+        const authUrl = new URL("https://api.prod.whoop.com/oauth/oauth2/auth");
+        authUrl.searchParams.set("client_id", clientId);
+        authUrl.searchParams.set("redirect_uri", redirectUri);
+        authUrl.searchParams.set("response_type", "code");
+        authUrl.searchParams.set("scope", "offline read:recovery read:sleep read:body_measurement");
+        authUrl.searchParams.set("state", oauthState);
+        window.location.href = authUrl.toString();
+      } else {
+        setError(`OAuth redirect untuk ${providerId} belum tersedia.`);
+      }
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Gagal memulai sesi OAuth perangkat.",
+      );
     }
   }
 
@@ -793,7 +881,11 @@ export default function DashboardClient() {
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        onClick={() => handleEnqueueCommand("sync_now", { provider: p.id })}
+                        onClick={() =>
+                          connected
+                            ? handleEnqueueCommand("sync_now", { provider: p.id })
+                            : handleConnectProvider(p.id)
+                        }
                         className="bh-btn bh-btn--primary flex-1"
                       >
                         <RefreshCw size={15} />
