@@ -712,8 +712,12 @@ pub fn parse_google_health_sleep_points_with_tz(
         if let (Some(start_ms), Some(end_ms)) = (
             parse_google_timestamp_ms_val(start_str, civil_start, start_offset, tz),
             parse_google_timestamp_ms_val(end_str, civil_end, end_offset, tz),
-        ) && !id.is_empty()
-        {
+        ) {
+            let source_id = if id.is_empty() {
+                format!("sleep-{start_ms}-{end_ms}")
+            } else {
+                id
+            };
             let summary_mins = p
                 .pointer("/sleep/summary/minutesAsleep")
                 .and_then(json_i64)
@@ -724,7 +728,7 @@ pub fn parse_google_health_sleep_points_with_tz(
                         .filter(|&m| m > 0)
                 });
             let mins = summary_mins.unwrap_or_else(|| ((end_ms - start_ms) / 60_000).max(0));
-            out.push((id, start_ms, end_ms, mins));
+            out.push((source_id, start_ms, end_ms, mins));
         }
     }
     out

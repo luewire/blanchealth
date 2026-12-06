@@ -531,6 +531,17 @@ export default function DashboardClient() {
     return list[list.length - 1] ?? null;
   }, [state]);
 
+  const latestSleepSummary = useMemo(() => {
+    if (todaySummary?.sleepMinutes && todaySummary.sleepMinutes > 0) {
+      return todaySummary;
+    }
+    const list = state?.summaries ?? [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if ((list[i].sleepMinutes ?? 0) > 0) return list[i];
+    }
+    return null;
+  }, [state, todaySummary]);
+
   const healthSuggestion = useMemo(() => {
     const list = state?.summaries ?? [];
     const latestWeight = [...list].reverse().find((s) => typeof s.weightKg === "number")?.weightKg;
@@ -836,12 +847,14 @@ export default function DashboardClient() {
               <div className="bh-card">
                 <div className="text-sm text-muted">Tidur semalam</div>
                 <div className="mt-2 bh-metric-value text-ink">
-                  {todaySummary?.sleepMinutes
-                    ? `${Math.floor(todaySummary.sleepMinutes / 60)} j ${todaySummary.sleepMinutes % 60} m`
+                  {latestSleepSummary?.sleepMinutes
+                    ? `${Math.floor(latestSleepSummary.sleepMinutes / 60)} j ${latestSleepSummary.sleepMinutes % 60} m`
                     : "Belum ada"}
                 </div>
                 <div className="mt-1 text-xs text-muted">
-                  Sumber: {sleepOrder[0]}
+                  {latestSleepSummary && latestSleepSummary.localDate !== todaySummary?.localDate
+                    ? `${latestSleepSummary.localDate} · ${latestSleepSummary.sleepSource ?? sleepOrder[0]}`
+                    : `Sumber: ${latestSleepSummary?.sleepSource ?? sleepOrder[0]}`}
                 </div>
               </div>
               <div className="bh-card">
@@ -1027,7 +1040,7 @@ export default function DashboardClient() {
                   const proteinNow = Math.round(todaySummary?.proteinGrams ?? 0);
                   const waterNow = Math.round(todaySummary?.waterMl ?? 0);
                   const stepsNow = todaySummary?.steps ?? 0;
-                  const sleepMin = todaySummary?.sleepMinutes;
+                  const sleepMin = latestSleepSummary?.sleepMinutes;
                   const moderate = todaySummary?.moderateMinutes ?? 0;
                   const vigorous = todaySummary?.vigorousMinutes ?? 0;
                   const azm =
