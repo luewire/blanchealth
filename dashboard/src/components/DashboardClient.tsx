@@ -31,6 +31,9 @@ import {
 import { maskSecret, sealSecretForVps } from "@/lib/crypto";
 import { LoginScreen, OnboardingWizard } from "@/components/AuthOnboarding";
 import { CalorieBarChart, ProgressRing, Sparkline } from "@/components/DataViz";
+import { BentoCard } from "@/components/ui/BentoCard";
+import { MetricTile } from "@/components/ui/MetricTile";
+import { SegmentedActions } from "@/components/ui/SegmentedTabs";
 
 type TabKey = "beranda" | "perangkat" | "kanal" | "target" | "akun";
 
@@ -795,22 +798,22 @@ export default function DashboardClient() {
             </div>
 
             <div className="bh-card flex flex-wrap items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-3">
                 <span className="text-sm font-medium text-ink">Catat cepat</span>
-                <button
-                  type="button"
-                  onClick={() => handleEnqueueCommand("log_water", { ml: 250 })}
-                  className="bh-btn"
-                >
-                  +250 ml Air
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleEnqueueCommand("log_water", { ml: 500 })}
-                  className="bh-btn"
-                >
-                  +500 ml Air
-                </button>
+                <SegmentedActions
+                  items={[
+                    {
+                      key: "w250",
+                      label: "+250 ml Air",
+                      onClick: () => handleEnqueueCommand("log_water", { ml: 250 }),
+                    },
+                    {
+                      key: "w500",
+                      label: "+500 ml Air",
+                      onClick: () => handleEnqueueCommand("log_water", { ml: 500 }),
+                    },
+                  ]}
+                />
               </div>
               <form
                 onSubmit={(e) => {
@@ -844,186 +847,174 @@ export default function DashboardClient() {
             </div>
 
             <div className="grid gap-4 md:grid-cols-3">
-              <div className="bh-card">
-                <div className="text-sm text-muted">Tidur semalam</div>
-                <div className="mt-2 bh-metric-value text-ink">
-                  {latestSleepSummary?.sleepMinutes
+              <MetricTile
+                label="Tidur semalam"
+                value={
+                  latestSleepSummary?.sleepMinutes
                     ? `${Math.floor(latestSleepSummary.sleepMinutes / 60)} j ${latestSleepSummary.sleepMinutes % 60} m`
-                    : "Belum ada"}
-                </div>
-                <div className="mt-1 text-xs text-muted">
-                  {latestSleepSummary && latestSleepSummary.localDate !== todaySummary?.localDate
-                    ? `${latestSleepSummary.localDate} · ${latestSleepSummary.sleepSource ?? sleepOrder[0]}`
-                    : `Sumber: ${latestSleepSummary?.sleepSource ?? sleepOrder[0]}`}
-                </div>
-              </div>
-              <div className="bh-card">
-                <div className="text-sm text-muted">Langkah hari ini</div>
-                <div className="mt-2 bh-metric-value text-ink">
-                  {(todaySummary?.steps ?? 0).toLocaleString("id-ID")}
-                </div>
-                <div className="mt-1 text-xs text-muted">
-                  Sumber: {stepsOrder[0]}
-                </div>
-              </div>
-              <div className="bh-card flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm text-muted">Berat badan</div>
-                  <div className="mt-2 bh-metric-value text-ink">
-                    {(() => {
-                      const latestWeight =
-                        todaySummary?.weightKg ??
-                        [...state.summaries]
-                          .reverse()
-                          .find((s) => typeof s.weightKg === "number")?.weightKg;
-                      return latestWeight
-                        ? `${latestWeight.toFixed(1).replace(".", ",")} kg`
-                        : "-";
-                    })()}
-                  </div>
-                  <div className="mt-1 text-xs text-muted">
-                    {weightSeries.length >= 2
-                      ? (() => {
-                          const delta = weightSeries[weightSeries.length - 1] - weightSeries[0];
-                          const sign = delta > 0 ? "+" : "";
-                          return `${sign}${delta.toFixed(1).replace(".", ",")} kg dalam 7 hari`;
-                        })()
-                      : "Tren 7 hari belum tersedia"}
-                  </div>
-                </div>
-                <Sparkline
-                  values={weightSeries}
-                  label="Tren berat badan 7 hari"
-                />
-              </div>
+                    : "Belum ada"
+                }
+                meta={
+                  latestSleepSummary &&
+                  latestSleepSummary.localDate !== todaySummary?.localDate
+                    ? `${latestSleepSummary.localDate} (${latestSleepSummary.sleepSource ?? sleepOrder[0]})`
+                    : `Sumber: ${latestSleepSummary?.sleepSource ?? sleepOrder[0]}`
+                }
+              />
+              <MetricTile
+                label="Langkah hari ini"
+                value={(todaySummary?.steps ?? 0).toLocaleString("id-ID")}
+                meta={`Sumber: ${stepsOrder[0]}`}
+              />
+              <MetricTile
+                label="Berat badan"
+                value={(() => {
+                  const latestWeight =
+                    todaySummary?.weightKg ??
+                    [...state.summaries]
+                      .reverse()
+                      .find((s) => typeof s.weightKg === "number")?.weightKg;
+                  return latestWeight
+                    ? `${latestWeight.toFixed(1).replace(".", ",")} kg`
+                    : "-";
+                })()}
+                meta={
+                  weightSeries.length >= 2
+                    ? (() => {
+                        const delta =
+                          weightSeries[weightSeries.length - 1] - weightSeries[0];
+                        const sign = delta > 0 ? "+" : "";
+                        return `${sign}${delta.toFixed(1).replace(".", ",")} kg dalam 7 hari`;
+                      })()
+                    : "Tren 7 hari belum tersedia"
+                }
+                trailing={
+                  <Sparkline
+                    values={weightSeries}
+                    label="Tren berat badan 7 hari"
+                  />
+                }
+              />
             </div>
 
-            <div className="bh-card space-y-4">
-              {(() => {
-                const light = todaySummary?.lightMinutes ?? 0;
-                const moderate = todaySummary?.moderateMinutes ?? 0;
-                const vigorous = todaySummary?.vigorousMinutes ?? 0;
-                const azm =
-                  todaySummary?.activeZoneMinutes ?? moderate + vigorous * 2;
-                const totalMins = Math.max(1, light + moderate + vigorous);
-                const actKcal = Math.round(todaySummary?.activityCaloriesKcal ?? 0);
-                let exercises: Array<{
-                  title: string;
-                  duration_minutes: number;
-                  calories_kcal?: number;
-                  intensity: string;
-                }> = [];
-                if (todaySummary?.exercisesSummary) {
-                  try {
-                    const parsed = JSON.parse(todaySummary.exercisesSummary);
-                    if (Array.isArray(parsed)) exercises = parsed;
-                  } catch {
-                    // ignore malformed json
-                  }
+            {(() => {
+              const light = todaySummary?.lightMinutes ?? 0;
+              const moderate = todaySummary?.moderateMinutes ?? 0;
+              const vigorous = todaySummary?.vigorousMinutes ?? 0;
+              const azm =
+                todaySummary?.activeZoneMinutes ?? moderate + vigorous * 2;
+              const totalMins = Math.max(1, light + moderate + vigorous);
+              const actKcal = Math.round(todaySummary?.activityCaloriesKcal ?? 0);
+              let exercises: Array<{
+                title: string;
+                duration_minutes: number;
+                calories_kcal?: number;
+                intensity: string;
+              }> = [];
+              if (todaySummary?.exercisesSummary) {
+                try {
+                  const parsed = JSON.parse(todaySummary.exercisesSummary);
+                  if (Array.isArray(parsed)) exercises = parsed;
+                } catch {
+                  // ignore malformed json
                 }
-                const hasActivity =
-                  light > 0 || moderate > 0 || vigorous > 0 || azm > 0 || exercises.length > 0;
+              }
+              const hasActivity =
+                light > 0 || moderate > 0 || vigorous > 0 || azm > 0 || exercises.length > 0;
 
-                return (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h2 className="text-lg font-semibold text-ink">
-                          Aktivitas Fitbit
-                        </h2>
-                        <p className="text-xs text-muted">
-                          Intensitas zona gerak hari ini (target 30 Active Zone Minutes)
-                        </p>
-                      </div>
-                      <div className="flex items-baseline gap-2">
-                        <span className="bh-metric-value text-ink">{azm}</span>
-                        <span className="text-sm text-muted">AZM</span>
-                        {actKcal > 0 && (
-                          <span className="bh-chip">{actKcal} kkal aktif</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-paper-2 flex">
-                      {hasActivity ? (
-                        <>
-                          {light > 0 && (
-                            <div
-                              style={{
-                                width: `${(light / totalMins) * 100}%`,
-                                background: "var(--data-fat)",
-                              }}
-                              title={`Ringan ${light} mnt`}
-                            />
-                          )}
-                          {moderate > 0 && (
-                            <div
-                              style={{
-                                width: `${(moderate / totalMins) * 100}%`,
-                                background: "var(--data-carbs)",
-                              }}
-                              title={`Moderate ${moderate} mnt`}
-                            />
-                          )}
-                          {vigorous > 0 && (
-                            <div
-                              style={{
-                                width: `${(vigorous / totalMins) * 100}%`,
-                                background: "var(--data-protein)",
-                              }}
-                              title={`Vigorous ${vigorous} mnt`}
-                            />
-                          )}
-                        </>
-                      ) : (
-                        <div className="h-full w-0" />
+              return (
+                <BentoCard
+                  title="Aktivitas Fitbit"
+                  subtitle="Intensitas zona gerak hari ini (target 30 Active Zone Minutes)"
+                  action={
+                    <div className="flex items-baseline gap-2">
+                      <span className="bh-metric-value text-ink">{azm}</span>
+                      <span className="text-sm text-muted">AZM</span>
+                      {actKcal > 0 && (
+                        <span className="bh-chip">{actKcal} kkal aktif</span>
                       )}
                     </div>
+                  }
+                >
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-paper-2 flex">
+                    {hasActivity ? (
+                      <>
+                        {light > 0 && (
+                          <div
+                            style={{
+                              width: `${(light / totalMins) * 100}%`,
+                              background: "var(--data-fat)",
+                            }}
+                            title={`Ringan ${light} mnt`}
+                          />
+                        )}
+                        {moderate > 0 && (
+                          <div
+                            style={{
+                              width: `${(moderate / totalMins) * 100}%`,
+                              background: "var(--data-carbs)",
+                            }}
+                            title={`Moderate ${moderate} mnt`}
+                          />
+                        )}
+                        {vigorous > 0 && (
+                          <div
+                            style={{
+                              width: `${(vigorous / totalMins) * 100}%`,
+                              background: "var(--data-protein)",
+                            }}
+                            title={`Vigorous ${vigorous} mnt`}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <div className="h-full w-0" />
+                    )}
+                  </div>
 
-                    <div className="grid grid-cols-3 gap-3 text-sm">
-                      <div className="bh-well">
-                        <div className="text-xs text-muted">Ringan</div>
-                        <div className="mt-1 bh-mono text-base font-semibold text-ink">
-                          {light} mnt
-                        </div>
-                      </div>
-                      <div className="bh-well">
-                        <div className="text-xs text-muted">Moderate</div>
-                        <div className="mt-1 bh-mono text-base font-semibold text-ink">
-                          {moderate} mnt
-                        </div>
-                      </div>
-                      <div className="bh-well">
-                        <div className="text-xs text-muted">Vigorous</div>
-                        <div className="mt-1 bh-mono text-base font-semibold text-ink">
-                          {vigorous} mnt
-                        </div>
+                  <div className="grid grid-cols-3 gap-3 text-sm">
+                    <div className="bh-well">
+                      <div className="text-xs text-muted">Ringan</div>
+                      <div className="mt-1 bh-mono text-base font-semibold text-ink">
+                        {light} mnt
                       </div>
                     </div>
+                    <div className="bh-well">
+                      <div className="text-xs text-muted">Moderate</div>
+                      <div className="mt-1 bh-mono text-base font-semibold text-ink">
+                        {moderate} mnt
+                      </div>
+                    </div>
+                    <div className="bh-well">
+                      <div className="text-xs text-muted">Vigorous</div>
+                      <div className="mt-1 bh-mono text-base font-semibold text-ink">
+                        {vigorous} mnt
+                      </div>
+                    </div>
+                  </div>
 
-                    {exercises.length > 0 && (
-                      <ul className="divide-y divide-rule text-sm pt-1">
-                        {exercises.map((ex, i) => (
-                          <li
-                            key={`${ex.title}-${i}`}
-                            className="flex items-center justify-between py-2"
-                          >
-                            <div>
-                              <span className="font-medium text-ink">{ex.title}</span>
-                              <span className="ml-2 bh-chip">{ex.intensity}</span>
-                            </div>
-                            <div className="bh-mono text-xs text-ink-2">
-                              {ex.duration_minutes} mnt
-                              {ex.calories_kcal ? ` · ${ex.calories_kcal} kkal` : ""}
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
+                  {exercises.length > 0 && (
+                    <ul className="divide-y divide-rule text-sm pt-1">
+                      {exercises.map((ex, i) => (
+                        <li
+                          key={`${ex.title}-${i}`}
+                          className="flex items-center justify-between py-2"
+                        >
+                          <div>
+                            <span className="font-medium text-ink">{ex.title}</span>
+                            <span className="ml-2 bh-chip">{ex.intensity}</span>
+                          </div>
+                          <div className="bh-mono text-xs text-ink-2">
+                            {ex.duration_minutes} mnt
+                            {ex.calories_kcal ? `, ${ex.calories_kcal} kkal` : ""}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </BentoCard>
+              );
+            })()}
 
             <div className="grid gap-6 md:grid-cols-2">
               <section className="bh-card space-y-3">
