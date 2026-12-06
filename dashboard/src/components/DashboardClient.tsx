@@ -163,6 +163,7 @@ export default function DashboardClient() {
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [confirmDeleteText, setConfirmDeleteText] = useState("");
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [quickWeight, setQuickWeight] = useState("");
 
   useEffect(() => {
@@ -703,20 +704,45 @@ export default function DashboardClient() {
             {theme === "light" ? <Moon size={18} strokeWidth={1.75} /> : <Sun size={18} strokeWidth={1.75} />}
             <span>{theme === "light" ? "Mode gelap" : "Mode terang"}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              window.localStorage.removeItem(STORAGE_KEY);
-              window.sessionStorage.removeItem("blanchealth_demo");
-              setAuthId("");
-              setDemoMode(false);
-              setState(null);
-            }}
-            className="bh-nav-item"
-          >
-            <LogOut size={18} strokeWidth={1.75} />
-            <span>Keluar</span>
-          </button>
+          {confirmLogout ? (
+            <div className="bh-well space-y-2">
+              <p className="text-xs text-ink-2">
+                Keluar sesi? Data Anda tetap tersimpan aman.
+              </p>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.localStorage.removeItem(STORAGE_KEY);
+                    window.sessionStorage.removeItem("blanchealth_demo");
+                    setConfirmLogout(false);
+                    setAuthId("");
+                    setDemoMode(false);
+                    setState(null);
+                  }}
+                  className="bh-btn bh-btn--primary flex-1 text-xs"
+                >
+                  Ya, Keluar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmLogout(false)}
+                  className="bh-btn flex-1 text-xs"
+                >
+                  Batal
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmLogout(true)}
+              className="bh-nav-item"
+            >
+              <LogOut size={18} strokeWidth={1.75} />
+              <span>Keluar</span>
+            </button>
+          )}
         </div>
       </aside>
 
