@@ -197,3 +197,99 @@ export function CalorieBarChart({
     </div>
   );
 }
+
+export function StripedProgressBar({
+  label,
+  value,
+  target,
+  unit,
+}: {
+  label: string;
+  value: number;
+  target: number;
+  unit: string;
+}) {
+  const safeTarget = Math.max(1, target);
+  const pct = Math.min(100, Math.round((value / safeTarget) * 100));
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-baseline justify-between gap-2 text-sm">
+        <span className="text-ink-2">{label}</span>
+        <span className="bh-mono font-medium text-ink">
+          {Math.round(value).toLocaleString("id-ID")} / {target.toLocaleString("id-ID")} {unit}
+        </span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuenow={Math.round(value)}
+        aria-valuemin={0}
+        aria-valuemax={target}
+        className="h-2.5 w-full overflow-hidden rounded-full bg-paper-2"
+      >
+        <div
+          className="h-full rounded-full bh-bar-striped"
+          style={{ width: `${Math.max(pct, value > 0 ? 4 : 0)}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function DotMatrixTrend({
+  values,
+  labels,
+  peakLabel,
+}: {
+  values: number[];
+  labels: string[];
+  peakLabel?: string;
+}) {
+  const max = Math.max(1, ...values);
+  const rows = 5;
+
+  return (
+    <div className="space-y-2">
+      {peakLabel && (
+        <div className="flex justify-end">
+          <span className="bh-chip">{peakLabel}</span>
+        </div>
+      )}
+      <div className="flex items-end justify-between gap-1.5">
+        {values.map((v, colIdx) => {
+          const filled = v <= 0 ? 0 : Math.max(1, Math.round((v / max) * rows));
+          const isPeak = v > 0 && v === max;
+          return (
+            <div
+              key={`${labels[colIdx] ?? colIdx}-${colIdx}`}
+              className="flex flex-col items-center gap-1"
+              title={`${labels[colIdx] ?? ""}: ${v.toLocaleString("id-ID")}`}
+            >
+              <div className="flex flex-col-reverse gap-1">
+                {Array.from({ length: rows }).map((_, rowIdx) => {
+                  const active = rowIdx < filled;
+                  return (
+                    <span
+                      key={rowIdx}
+                      className={`h-2 w-2 rounded-full ${
+                        active
+                          ? isPeak
+                            ? "bg-accent"
+                            : "bg-ink-2/60"
+                          : "bg-paper-2"
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <span className="bh-mono text-[10px] text-muted">
+                {(labels[colIdx] ?? "").slice(8, 10) || (labels[colIdx] ?? "")}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
