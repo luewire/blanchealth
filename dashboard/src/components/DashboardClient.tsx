@@ -147,7 +147,7 @@ export default function DashboardClient() {
   const [targetWater, setTargetWater] = useState(2000);
 
   // Source priorities per metric
-  const [sleepOrder, setSleepOrder] = useState(["whoop", "google_health", "garmin_agg"]);
+  const [sleepOrder, setSleepOrder] = useState(["google_health", "whoop", "garmin_agg"]);
   const [stepsOrder, setStepsOrder] = useState(["google_health", "garmin_agg"]);
   const [weightOrder, setWeightOrder] = useState(["google_health", "whoop", "manual"]);
 
@@ -746,7 +746,14 @@ export default function DashboardClient() {
               <ProgressRing
                 label="Air"
                 value={todaySummary?.waterMl ?? 0}
-                target={targetWater}
+                target={
+                  targetWater +
+                  ((todaySummary?.steps ?? 0) >= 10000
+                    ? 500
+                    : (todaySummary?.steps ?? 0) >= 8000
+                      ? 300
+                      : 0)
+                }
                 unit="ml"
                 colorVar="var(--data-water)"
               />
@@ -855,7 +862,9 @@ export default function DashboardClient() {
                 </div>
                 <p className="text-sm text-ink-2 leading-relaxed">
                   {todaySummary?.sleepMinutes
-                    ? `Tidur semalam ${Math.floor(todaySummary.sleepMinutes / 60)} j ${todaySummary.sleepMinutes % 60} m. `
+                    ? todaySummary.sleepMinutes < 360
+                      ? `Tidur semalam ${Math.floor(todaySummary.sleepMinutes / 60)} j ${todaySummary.sleepMinutes % 60} m (singkat) — prioritaskan sarapan tinggi protein & kurangi gula. `
+                      : `Tidur semalam ${Math.floor(todaySummary.sleepMinutes / 60)} j ${todaySummary.sleepMinutes % 60} m (cukup) — pertahankan ritme energi hari ini. `
                     : ""}
                   {state.summaries.length >= 2
                     ? `Asupan kemarin ${state.summaries[state.summaries.length - 2].caloriesKcal.toLocaleString("id-ID")} kkal dengan protein ${Math.round(state.summaries[state.summaries.length - 2].proteinGrams)} g. `
@@ -863,8 +872,22 @@ export default function DashboardClient() {
                   {todaySummary?.weightKg
                     ? `Berat terakhir ${todaySummary.weightKg.toFixed(1).replace(".", ",")} kg. `
                     : ""}
-                  Fokus hari ini: penuhi target air {targetWater.toLocaleString("id-ID")} ml.
+                  {(todaySummary?.steps ?? 0) >= 8000
+                    ? `Aktivitas tinggi (${(todaySummary?.steps ?? 0).toLocaleString("id-ID")} langkah) — target air dinaikkan +${(todaySummary?.steps ?? 0) >= 10000 ? 500 : 300} ml menjadi ${(targetWater + ((todaySummary?.steps ?? 0) >= 10000 ? 500 : 300)).toLocaleString("id-ID")} ml.`
+                    : `Fokus hari ini: penuhi target air ${targetWater.toLocaleString("id-ID")} ml.`}
                 </p>
+                {state.summaries.length > 0 && (
+                  <p className="text-xs text-muted">
+                    Konsistensi 7 hari:{" "}
+                    {
+                      state.summaries
+                        .slice(-7)
+                        .filter((s) => (s.steps ?? 0) >= 5000 || s.waterMl >= targetWater * 0.8)
+                        .length
+                    }
+                    /{Math.min(7, state.summaries.length)} hari aktif &amp; terhidrasi.
+                  </p>
+                )}
               </section>
 
               <section className="bh-card space-y-3">
