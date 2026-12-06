@@ -516,6 +516,84 @@ export const enqueueProviderEvent = internalMutation({
   },
 });
 
+async function ensureTelegramUser(
+  ctx: any,
+  externalAuthId: string,
+  displayName: string | undefined,
+  localUserId: number,
+  now: number,
+) {
+  const user = await ctx.db
+    .query("users")
+    .withIndex("by_external_auth", (q: any) =>
+      q.eq("externalAuthId", externalAuthId),
+    )
+    .unique();
+
+  if (user) {
+    await ctx.db.patch(user._id, { localUserId });
+    for (const table of ["settings", "secrets", "connections", "commands"] as const) {
+      const rows = await ctx.db
+        .query(table)
+        .filter((q: any) => q.eq(q.field("userId"), user._id))
+        .collect();
+      for (const r of rows) {
+        await ctx.db.patch(r._id, { localUserId });
+      }
+    }
+    const existingIdentity = await ctx.db
+      .query("channelIdentities")
+      .withIndex("by_channel_external", (q: any) =>
+        q.eq("channel", "telegram").eq("externalId", externalAuthId),
+      )
+      .unique();
+    if (!existingIdentity) {
+      await ctx.db.insert("channelIdentities", {
+        userId: user._id,
+        localUserId,
+        channel: "telegram",
+        externalId: externalAuthId,
+        linkedAt: now,
+      });
+    }
+    return user._id;
+  }
+
+  const userId = await ctx.db.insert("users", {
+    externalAuthId,
+    localUserId,
+    displayName,
+    timezone: "Asia/Jakarta",
+    primaryChannel: "telegram",
+    role: "user",
+    createdAt: now,
+  });
+  await ctx.db.insert("settings", {
+    userId,
+    localUserId,
+    timezone: "Asia/Jakarta",
+    dailyReportEnabled: true,
+    dailyReportHour: 21,
+    targetCalories: 2000,
+    targetProteinGrams: 100,
+    targetWaterMl: 2000,
+    sourcePriorities: [
+      { metric: "weight", provider: "google_health", rank: 1 },
+      { metric: "sleep", provider: "google_health", rank: 1 },
+      { metric: "steps", provider: "google_health", rank: 1 },
+    ],
+    updatedAt: now,
+  });
+  await ctx.db.insert("channelIdentities", {
+    userId,
+    localUserId,
+    channel: "telegram",
+    externalId: externalAuthId,
+    linkedAt: now,
+  });
+  return userId;
+}
+
 export const confirmLoginCode = internalMutation({
   args: {
     code: v.string(),
@@ -540,73 +618,36 @@ export const confirmLoginCode = internalMutation({
       displayName,
     });
 
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_external_auth", (q) => q.eq("externalAuthId", externalAuthId))
-      .unique();
-
-    if (user) {
-      await ctx.db.patch(user._id, { localUserId });
-      for (const table of ["settings", "secrets", "connections", "commands"] as const) {
-        const rows = await ctx.db
-          .query(table)
-          .filter((q) => q.eq(q.field("userId"), user._id))
-          .collect();
-        for (const r of rows) {
-          await ctx.db.patch(r._id, { localUserId });
-        }
-      }
-      const existingIdentity = await ctx.db
-        .query("channelIdentities")
-        .withIndex("by_channel_external", (q) =>
-          q.eq("channel", "telegram").eq("externalId", externalAuthId),
-        )
-        .unique();
-      if (!existingIdentity) {
-        await ctx.db.insert("channelIdentities", {
-          userId: user._id,
-          localUserId,
-          channel: "telegram",
-          externalId: externalAuthId,
-          linkedAt: now,
-        });
-      }
-    } else {
-      const userId = await ctx.db.insert("users", {
-        externalAuthId,
-        localUserId,
-        displayName,
-        timezone: "Asia/Jakarta",
-        primaryChannel: "telegram",
-        role: "user",
-        createdAt: now,
-      });
-      await ctx.db.insert("settings", {
-        userId,
-        localUserId,
-        timezone: "Asia/Jakarta",
-        dailyReportEnabled: true,
-        dailyReportHour: 21,
-        targetCalories: 2000,
-        targetProteinGrams: 100,
-        targetWaterMl: 2000,
-        sourcePriorities: [
-          { metric: "weight", provider: "google_health", rank: 1 },
-          { metric: "sleep", provider: "google_health", rank: 1 },
-          { metric: "steps", provider: "google_health", rank: 1 },
-        ],
-        updatedAt: now,
-      });
-      await ctx.db.insert("channelIdentities", {
-        userId,
-        localUserId,
-        channel: "telegram",
-        externalId: externalAuthId,
-        linkedAt: now,
-      });
-    }
-
+    await ensureTelegramUser(ctx, externalAuthId, displayName, localUserId, now);
     return { ok: true };
+  },
+});
+
+export const issueTelegramLoginCode = internalMutation({
+  args: {
+    externalAuthId: v.string(),
+    displayName: v.optional(v.string()),
+    localUserId: v.number(),
+  },
+  handler: async (ctx, { externalAuthId, displayName, localUserId }) => {
+    const now = Date.now();
+    await ensureTelegramUser(ctx, externalAuthId, displayName, localUserId, now);
+
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code = "";
+    for (let i = 0; i < 6; i++) {
+      code += chars[Math.floor(Math.random() * chars.length)];
+    }
+    const expiresAt = now + 10 * 60 * 1000;
+    await ctx.db.insert("loginSessions", {
+      code,
+      status: "confirmed",
+      externalAuthId,
+      displayName,
+      expiresAt,
+      createdAt: now,
+    });
+    return { code, expiresAt };
   },
 });
 

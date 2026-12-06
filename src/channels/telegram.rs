@@ -102,12 +102,48 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
             return Ok(());
         }
         StartLoginParse::InvalidArg if command == Some("/login") => {
-            reply(
-                bot,
-                message,
-                "Gunakan format: /login <KODE_6_KARAKTER> atau buka tautan login dari dashboard.",
-            )
-            .await?;
+            if !is_allowed(telegram_user_id) {
+                reply(
+                    bot,
+                    message,
+                    "BlancHealth masih dalam pengaturan pribadi. Akun ini belum diizinkan.",
+                )
+                .await?;
+                return Ok(());
+            }
+            if let Some(convex_cfg) = state.convex.as_ref() {
+                let display_name = display_name_from_user(from);
+                let uid = get_or_create_user_for_channel(
+                    &state.db,
+                    &channel_ref,
+                    Some(&display_name),
+                    Utc::now().timestamp_millis(),
+                    "Asia/Jakarta",
+                )
+                .await?;
+                let client = ConvexClient {
+                    http: &state.http,
+                    config: convex_cfg,
+                };
+                let code = client
+                    .issue_login_code(&telegram_user_id.to_string(), Some(&display_name), uid.0)
+                    .await?;
+                reply(
+                    bot,
+                    message,
+                    &format!(
+                        "Kode masuk dashboard BlancHealth Anda:\n\n{code}\n\nBerlaku 10 menit. Masukkan kode ini di halaman login dashboard web."
+                    ),
+                )
+                .await?;
+            } else {
+                reply(
+                    bot,
+                    message,
+                    "Fitur login dashboard belum aktif di server ini (CONVEX_SITE_URL belum dikonfigurasi).",
+                )
+                .await?;
+            }
             return Ok(());
         }
         StartLoginParse::InvalidArg | StartLoginParse::None => {}
@@ -708,6 +744,28 @@ pub async fn handle_callback_query(
         (weekly_summary(&state.db, user_id).await?, false)
     } else if data == "cmd:help" {
         (onboarding_text("/help").to_owned(), false)
+    } else if data == "cmd:login_code" {
+        if let Some(convex_cfg) = state.convex.as_ref() {
+            let display_name = display_name_from_user(&q.from);
+            let client = ConvexClient {
+                http: &state.http,
+                config: convex_cfg,
+            };
+            let code = client
+                .issue_login_code(&telegram_user_id.to_string(), Some(&display_name), user_id.0)
+                .await?;
+            (
+                format!(
+                    "Kode masuk dashboard BlancHealth Anda:\n\n{code}\n\nBerlaku 10 menit. Masukkan kode ini di halaman login dashboard web."
+                ),
+                false,
+            )
+        } else {
+            (
+                "Fitur login dashboard belum aktif di server ini.".to_owned(),
+                false,
+            )
+        }
     } else {
         return Ok(());
     };
@@ -763,8 +821,8 @@ fn active_quick_buttons() -> Vec<NeutralButton> {
             callback_data: "cmd:today".to_owned(),
         },
         NeutralButton {
-            label: "Tren 7 Hari".to_owned(),
-            callback_data: "cmd:week".to_owned(),
+            label: "Kode Login Web".to_owned(),
+            callback_data: "cmd:login_code".to_owned(),
         },
         NeutralButton {
             label: "Bantuan".to_owned(),

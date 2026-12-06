@@ -28,6 +28,7 @@ export function LoginScreen({
   onEnterDemo: () => void;
 }) {
   const [step, setStep] = useState<"idle" | "waiting" | "expired">("idle");
+  const [manualCode, setManualCode] = useState("");
   const [loginCode, setLoginCode] = useState("");
   const [expiresAt, setExpiresAt] = useState<number>(0);
   const [secondsLeft, setSecondsLeft] = useState(600);
@@ -166,6 +167,33 @@ export function LoginScreen({
     }
   }
 
+  async function handleVerifyTelegramCode(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = manualCode.trim().toUpperCase();
+    if (!trimmed) {
+      setError("Masukkan kode 6 karakter dari bot Telegram.");
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      const client = getConvexClient();
+      const res = (await client.mutation(
+        anyApi.dashboard.verifyTelegramLoginCode,
+        { code: trimmed },
+      )) as { externalAuthId: string; displayName?: string | null };
+      onAuthRef.current(res.externalAuthId, false);
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Kode tidak valid atau sudah kedaluwarsa.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
   const ss = String(secondsLeft % 60).padStart(2, "0");
 
@@ -226,26 +254,73 @@ export function LoginScreen({
 
             {step === "idle" && (
               <div className="space-y-4">
-                <p className="text-sm text-ink-2">
-                  Masuk tanpa mengetik ID secara manual. Konfirmasi kepemilikan
-                  akun dilakukan langsung melalui bot Telegram Anda.
-                </p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleStartTelegramLogin}
-                  className="bh-btn bh-btn--primary w-full"
-                >
-                  <Send size={16} strokeWidth={1.75} />
-                  <span>{busy ? "Menyiapkan kode…" : "Masuk dengan Telegram"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onEnterDemo}
-                  className="bh-btn w-full"
-                >
-                  Buka Demo
-                </button>
+                <form onSubmit={handleVerifyTelegramCode} className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="telegram-code-input"
+                      className="block text-sm font-medium text-ink-2"
+                    >
+                      Kode masuk dari Telegram
+                    </label>
+                    <p className="mt-1 text-xs text-muted">
+                      Kirim <code className="bh-mono">/login</code> ke{" "}
+                      <a
+                        href={`https://t.me/${botUsername}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline"
+                      >
+                        @{botUsername}
+                      </a>{" "}
+                      lalu masukkan kodenya di sini:
+                    </p>
+                    <input
+                      id="telegram-code-input"
+                      type="text"
+                      inputMode="text"
+                      autoComplete="one-time-code"
+                      maxLength={8}
+                      value={manualCode}
+                      onChange={(e) =>
+                        setManualCode(e.target.value.toUpperCase())
+                      }
+                      placeholder="Contoh: A7K9M2"
+                      className="bh-input bh-mono mt-2 tracking-widest uppercase"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy || manualCode.trim().length < 4}
+                    className="bh-btn bh-btn--primary w-full"
+                  >
+                    <span>{busy ? "Memverifikasi…" : "Masuk dengan Kode"}</span>
+                  </button>
+                </form>
+
+                <div className="flex items-center gap-3 text-xs text-muted">
+                  <span className="h-px flex-1 bg-rule" />
+                  <span>atau</span>
+                  <span className="h-px flex-1 bg-rule" />
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleStartTelegramLogin}
+                    className="bh-btn flex-1"
+                  >
+                    <Send size={15} strokeWidth={1.75} />
+                    <span>Tautan Telegram</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onEnterDemo}
+                    className="bh-btn flex-1"
+                  >
+                    Buka Demo
+                  </button>
+                </div>
               </div>
             )}
 

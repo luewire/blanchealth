@@ -141,6 +141,21 @@ http.route({
 });
 
 http.route({
+  path: "/worker/login/issue",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    if (!verifyWorkerToken(request)) return unauthorized();
+    const body = await request.json();
+    const res = await ctx.runMutation(internal.worker.issueTelegramLoginCode, {
+      externalAuthId: String(body.externalAuthId ?? ""),
+      displayName: body.displayName ? String(body.displayName) : undefined,
+      localUserId: Number(body.localUserId),
+    });
+    return json(res);
+  }),
+});
+
+http.route({
   path: "/worker/link/verify",
   method: "POST",
   handler: httpAction(async (ctx, request) => {

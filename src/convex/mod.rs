@@ -283,6 +283,33 @@ impl<'a> ConvexClient<'a> {
         Ok(resp.ok)
     }
 
+    pub async fn issue_login_code(
+        &self,
+        external_auth_id: &str,
+        display_name: Option<&str>,
+        local_user_id: i64,
+    ) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct IssueLoginResponse {
+            code: String,
+        }
+        let resp: IssueLoginResponse = self
+            .http
+            .post(format!("{}/worker/login/issue", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&serde_json::json!({
+                "externalAuthId": external_auth_id,
+                "displayName": display_name,
+                "localUserId": local_user_id,
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(resp.code)
+    }
+
     pub async fn confirm_login_code(
         &self,
         code: &str,

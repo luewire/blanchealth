@@ -75,6 +75,7 @@ async fn main() -> Result<()> {
     let commands = vec![
         teloxide::types::BotCommand::new("today", "Ringkasan makanan hari ini"),
         teloxide::types::BotCommand::new("week", "Ringkasan 7 hari terakhir"),
+        teloxide::types::BotCommand::new("login", "Buat kode masuk dashboard web"),
         teloxide::types::BotCommand::new("water", "Catat minum air (ml)"),
         teloxide::types::BotCommand::new("weight", "Catat berat badan (kg)"),
         teloxide::types::BotCommand::new("memory", "Makanan yang sering dicatat"),

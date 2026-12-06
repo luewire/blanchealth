@@ -67,6 +67,38 @@ export const pollTelegramLogin = query({
   },
 });
 
+export const verifyTelegramLoginCode = mutation({
+  args: { code: v.string() },
+  handler: async (ctx, { code }) => {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) {
+      throw new Error("Masukkan kode 6 karakter dari bot Telegram.");
+    }
+    const session = await ctx.db
+      .query("loginSessions")
+      .withIndex("by_code", (q) => q.eq("code", normalized))
+      .unique();
+    if (
+      !session ||
+      session.status !== "confirmed" ||
+      session.expiresAt < Date.now() ||
+      !session.externalAuthId
+    ) {
+      throw new Error(
+        "Kode tidak valid atau sudah kedaluwarsa. Kirim /login di @blanchealthbot untuk membuat kode baru.",
+      );
+    }
+    await ctx.db.patch(session._id, {
+      status: "expired",
+      expiresAt: 0,
+    });
+    return {
+      externalAuthId: session.externalAuthId,
+      displayName: session.displayName ?? null,
+    };
+  },
+});
+
 export const redeemInvite = mutation({
   args: {
     externalAuthId: v.string(),
