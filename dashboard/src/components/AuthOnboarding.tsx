@@ -181,7 +181,13 @@ export function LoginScreen({
       const res = (await client.mutation(
         anyApi.dashboard.verifyTelegramLoginCode,
         { code: trimmed },
-      )) as { externalAuthId: string; displayName?: string | null };
+      )) as
+        | { ok: true; externalAuthId: string; displayName?: string | null }
+        | { ok: false; reason: string };
+      if (!res.ok) {
+        setError(res.reason);
+        return;
+      }
       onAuthRef.current(res.externalAuthId, false);
     } catch (e) {
       setError(

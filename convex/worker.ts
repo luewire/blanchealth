@@ -647,7 +647,7 @@ export const issueTelegramLoginCode = internalMutation({
     for (let i = 0; i < 6; i++) {
       code += chars[Math.floor(Math.random() * chars.length)];
     }
-    const expiresAt = now + 10 * 60 * 1000;
+    const expiresAt = now + 30 * 60 * 1000;
     await ctx.db.insert("loginSessions", {
       code,
       status: "confirmed",

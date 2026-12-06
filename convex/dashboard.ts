@@ -72,27 +72,35 @@ export const verifyTelegramLoginCode = mutation({
   handler: async (ctx, { code }) => {
     const normalized = code.trim().toUpperCase();
     if (!normalized) {
-      throw new Error("Masukkan kode 6 karakter dari bot Telegram.");
+      return {
+        ok: false as const,
+        reason: "Masukkan kode 6 karakter dari bot Telegram.",
+      };
     }
     const session = await ctx.db
       .query("loginSessions")
       .withIndex("by_code", (q) => q.eq("code", normalized))
       .unique();
-    if (
-      !session ||
-      session.status !== "confirmed" ||
-      session.expiresAt < Date.now() ||
-      !session.externalAuthId
-    ) {
-      throw new Error(
-        "Kode tidak valid atau sudah kedaluwarsa. Kirim /login di @blanchealthbot untuk membuat kode baru.",
-      );
+    if (!session || !session.externalAuthId) {
+      return {
+        ok: false as const,
+        reason:
+          "Kode tidak ditemukan. Kirim /login di @blanchealthbot untuk membuat kode baru.",
+      };
+    }
+    if (session.status !== "confirmed" || session.expiresAt < Date.now()) {
+      return {
+        ok: false as const,
+        reason:
+          "Kode sudah dipakai atau kedaluwarsa (berlaku 30 menit). Kirim /login di @blanchealthbot untuk kode baru.",
+      };
     }
     await ctx.db.patch(session._id, {
       status: "expired",
       expiresAt: 0,
     });
     return {
+      ok: true as const,
       externalAuthId: session.externalAuthId,
       displayName: session.displayName ?? null,
     };
