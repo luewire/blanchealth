@@ -147,6 +147,7 @@ export default defineSchema({
     provider: v.string(),
     state: v.string(),
     codeChallenge: v.string(),
+    redirectUri: v.optional(v.string()),
     code: v.optional(v.string()),
     status: v.union(
       v.literal("waiting"),

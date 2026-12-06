@@ -149,6 +149,7 @@ pub struct VerifyingOAuthSession {
     pub local_user_id: i64,
     pub provider: String,
     pub code_challenge: String,
+    pub redirect_uri: Option<String>,
     pub code: Option<String>,
 }
 

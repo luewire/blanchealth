@@ -415,6 +415,7 @@ export default function DashboardClient() {
         typeof crypto !== "undefined" && "randomUUID" in crypto
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const redirectUri = `${window.location.origin}/api/oauth/${providerId}/callback`;
       const client = getConvexClient();
       const { codeChallenge } = (await client.mutation(
         anyApi.dashboard.startOAuthSession,
@@ -422,10 +423,9 @@ export default function DashboardClient() {
           externalAuthId: authId,
           provider: providerId,
           state: oauthState,
+          redirectUri,
         },
       )) as { codeChallenge: string };
-
-      const redirectUri = `${window.location.origin}/api/oauth/${providerId}/callback`;
       if (providerId === "google_health") {
         const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
         authUrl.searchParams.set("client_id", clientId);
@@ -934,6 +934,11 @@ export default function DashboardClient() {
                           Sinkron terakhir{" "}
                           {Math.max(1, Math.round((Date.now() - conn.lastSyncAt) / 60000))}{" "}
                           menit lalu
+                        </p>
+                      )}
+                      {conn?.state === "error" && conn.lastError && (
+                        <p className="text-xs text-danger">
+                          Gagal: {conn.lastError}
                         </p>
                       )}
                     </div>

@@ -172,6 +172,7 @@ async fn exchange_pkce_oauth_session(
         anyhow::bail!("GOOGLE_HEALTH_CLIENT_ID / SECRET belum diisi");
     };
 
+    let effective_redirect = s.redirect_uri.as_deref().unwrap_or(&redirect_uri);
     let mut body = reqwest::Url::parse("http://localhost")?;
     body.query_pairs_mut()
         .append_pair("client_id", &client_id)
@@ -179,7 +180,7 @@ async fn exchange_pkce_oauth_session(
         .append_pair("code", code)
         .append_pair("code_verifier", &verifier)
         .append_pair("grant_type", "authorization_code")
-        .append_pair("redirect_uri", &redirect_uri);
+        .append_pair("redirect_uri", effective_redirect);
     let form_body = body.query().unwrap_or_default().to_owned();
 
     let resp = state

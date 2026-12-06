@@ -413,8 +413,9 @@ export const startOAuthSession = mutation({
     externalAuthId: v.string(),
     provider: v.string(),
     state: v.string(),
+    redirectUri: v.optional(v.string()),
   },
-  handler: async (ctx, { externalAuthId, provider, state }) => {
+  handler: async (ctx, { externalAuthId, provider, state, redirectUri }) => {
     const user = await requireUser(ctx, externalAuthId);
     const pooled = await ctx.db
       .query("pkcePool")
@@ -434,6 +435,7 @@ export const startOAuthSession = mutation({
       provider,
       state,
       codeChallenge: pooled.challenge,
+      redirectUri,
       status: "waiting",
       expiresAt: now + OAUTH_TTL_MS,
       createdAt: now,
