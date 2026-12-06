@@ -40,25 +40,6 @@ export function LoginScreen({
   const botUsername =
     process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "blanchealthbot";
 
-  // Restore active waiting code across page reloads
-  useEffect(() => {
-    try {
-      const saved = window.sessionStorage.getItem("bh_login_pending");
-      if (!saved) return;
-      const parsed = JSON.parse(saved) as { code?: string; expiresAt?: number };
-      if (parsed.code && parsed.expiresAt && parsed.expiresAt > Date.now()) {
-        setLoginCode(parsed.code);
-        setExpiresAt(parsed.expiresAt);
-        setSecondsLeft(Math.max(1, Math.ceil((parsed.expiresAt - Date.now()) / 1000)));
-        setStep("waiting");
-      } else {
-        window.sessionStorage.removeItem("bh_login_pending");
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
   const checkLoginStatus = useCallback(async (code: string) => {
     if (!code) return;
     try {
@@ -83,6 +64,26 @@ export function LoginScreen({
       // ignore transient network errors during poll
     }
   }, []);
+
+  // Restore active waiting code across page reloads
+  useEffect(() => {
+    try {
+      const saved = window.sessionStorage.getItem("bh_login_pending");
+      if (!saved) return;
+      const parsed = JSON.parse(saved) as { code?: string; expiresAt?: number };
+      if (parsed.code && parsed.expiresAt && parsed.expiresAt > Date.now()) {
+        setLoginCode(parsed.code);
+        setExpiresAt(parsed.expiresAt);
+        setSecondsLeft(Math.max(1, Math.ceil((parsed.expiresAt - Date.now()) / 1000)));
+        setStep("waiting");
+        void checkLoginStatus(parsed.code);
+      } else {
+        window.sessionStorage.removeItem("bh_login_pending");
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [checkLoginStatus]);
 
   useEffect(() => {
     if (step !== "waiting" || !loginCode) return;

@@ -170,6 +170,10 @@ export default function DashboardClient() {
     const savedAuth = window.localStorage.getItem(STORAGE_KEY);
     if (savedAuth) {
       setAuthId(savedAuth);
+    } else if (window.sessionStorage.getItem("blanchealth_demo") === "1") {
+      setDemoMode(true);
+      setState(DEMO_STATE);
+      setLoading(false);
     } else {
       setLoading(false);
     }
@@ -454,6 +458,7 @@ export default function DashboardClient() {
         onToggleTheme={toggleTheme}
         onAuthenticated={handleAuthenticated}
         onEnterDemo={() => {
+          window.sessionStorage.setItem("blanchealth_demo", "1");
           setDemoMode(true);
           setState(DEMO_STATE);
           if (!window.localStorage.getItem(ONBOARDED_KEY)) {
@@ -502,6 +507,7 @@ export default function DashboardClient() {
             type="button"
             onClick={() => {
               window.localStorage.removeItem(STORAGE_KEY);
+              window.sessionStorage.removeItem("blanchealth_demo");
               setAuthId("");
               setDemoMode(false);
             }}
@@ -565,6 +571,7 @@ export default function DashboardClient() {
             type="button"
             onClick={() => {
               window.localStorage.removeItem(STORAGE_KEY);
+              window.sessionStorage.removeItem("blanchealth_demo");
               setAuthId("");
               setDemoMode(false);
               setState(null);
