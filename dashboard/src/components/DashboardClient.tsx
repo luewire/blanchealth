@@ -871,27 +871,44 @@ export default function DashboardClient() {
                 <h2 className="text-lg font-semibold text-ink">
                   Makanan hari ini
                 </h2>
-                <ul className="divide-y divide-rule text-sm">
-                  {DEMO_MEALS.map((m) => (
-                    <li
-                      key={m.name}
-                      className="flex items-center justify-between py-2.5"
-                    >
-                      <div>
-                        <div className="font-medium text-ink">{m.name}</div>
-                        <div className="text-xs text-muted">{m.portion}</div>
-                      </div>
-                      <div className="text-right">
-                        <div className="bh-mono font-semibold text-ink">
-                          {m.kcal} kkal
+                {demoMode ? (
+                  <ul className="divide-y divide-rule text-sm">
+                    {DEMO_MEALS.map((m) => (
+                      <li
+                        key={m.name}
+                        className="flex items-center justify-between py-2.5"
+                      >
+                        <div>
+                          <div className="font-medium text-ink">{m.name}</div>
+                          <div className="text-xs text-muted">{m.portion}</div>
                         </div>
-                        <div className="text-xs text-muted">
-                          P {m.protein}g / K {m.carbs}g / L {m.fat}g
+                        <div className="text-right">
+                          <div className="bh-mono font-semibold text-ink">
+                            {m.kcal} kkal
+                          </div>
+                          <div className="text-xs text-muted">
+                            P {m.protein}g / K {m.carbs}g / L {m.fat}g
+                          </div>
                         </div>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                      </li>
+                    ))}
+                  </ul>
+                ) : todaySummary && todaySummary.caloriesKcal > 0 ? (
+                  <p className="text-sm text-ink-2">
+                    Total hari ini:{" "}
+                    <span className="bh-mono font-semibold text-ink">
+                      {Math.round(todaySummary.caloriesKcal)} kkal
+                    </span>{" "}
+                    (Protein {Math.round(todaySummary.proteinGrams)} g, Karbo{" "}
+                    {Math.round(todaySummary.carbsGrams)} g, Lemak{" "}
+                    {Math.round(todaySummary.fatGrams)} g). Rincian item ada di{" "}
+                    <code className="bh-mono">/today</code> di Telegram.
+                  </p>
+                ) : (
+                  <p className="text-sm text-muted">
+                    Belum ada makanan tercatat hari ini. Kirim foto atau teks makanan ke @blanchealthbot lalu tekan Simpan.
+                  </p>
+                )}
               </section>
             </div>
 
