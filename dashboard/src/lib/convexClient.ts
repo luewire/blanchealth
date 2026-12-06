@@ -99,6 +99,7 @@ export interface DashboardState {
     version: string;
     uptimeSec: number;
     memoryBytes: number;
+    googleHealthClientId?: string;
     lastSeenAt: number;
   } | null;
 }

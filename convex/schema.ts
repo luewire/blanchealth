@@ -261,6 +261,7 @@ export default defineSchema({
     uptimeSec: v.number(),
     queueDepth: v.number(),
     memoryBytes: v.number(),
+    googleHealthClientId: v.optional(v.string()),
     lastSeenAt: v.number(),
   }).index("by_worker", ["workerId"]),
 });

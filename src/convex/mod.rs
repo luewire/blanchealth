@@ -18,6 +18,8 @@ pub const ALLOWED_COMMAND_TYPES: &[&str] = &[
     "validate_secret",
     "delete_user_data",
     "refresh_config",
+    "log_water",
+    "log_weight",
 ];
 
 #[derive(Clone)]
@@ -191,12 +193,17 @@ impl<'a> ConvexClient<'a> {
         queue_depth: usize,
         memory_bytes: u64,
     ) -> Result<()> {
+        let google_health_client_id = env::var("GOOGLE_HEALTH_CLIENT_ID")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         let body = serde_json::json!({
             "workerId": self.config.worker_id,
             "version": env!("CARGO_PKG_VERSION"),
             "uptimeSec": uptime_sec,
             "queueDepth": queue_depth,
             "memoryBytes": memory_bytes,
+            "googleHealthClientId": google_health_client_id,
         });
         self.http
             .post(format!("{}/worker/heartbeat", self.config.site_url))
@@ -547,6 +554,26 @@ pub async fn execute_command(
         }
         "refresh_config" => {
             // Config disinkronkan lewat fetch_settings_since
+        }
+        "log_water" => {
+            let ml = payload
+                .get("ml")
+                .and_then(|v| v.as_f64())
+                .ok_or_else(|| anyhow::anyhow!("payload log_water butuh field ml"))?;
+            let _ = crate::db::log_water(db, user_id, &format!("{ml}")).await?;
+            if let Some(cfg) = convex {
+                let _ = push_user_today_summary(db, http, cfg, user_id).await;
+            }
+        }
+        "log_weight" => {
+            let kg = payload
+                .get("kg")
+                .and_then(|v| v.as_f64())
+                .ok_or_else(|| anyhow::anyhow!("payload log_weight butuh field kg"))?;
+            let _ = crate::db::log_weight(db, user_id, &format!("{kg}")).await?;
+            if let Some(cfg) = convex {
+                let _ = push_user_today_summary(db, http, cfg, user_id).await;
+            }
         }
         "validate_secret" => {
             let Some(cfg) = convex else {

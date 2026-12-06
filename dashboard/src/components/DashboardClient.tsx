@@ -160,6 +160,7 @@ export default function DashboardClient() {
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [confirmDeleteText, setConfirmDeleteText] = useState("");
+  const [quickWeight, setQuickWeight] = useState("");
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem(THEME_KEY) as "light" | "dark" | null;
@@ -389,7 +390,9 @@ export default function DashboardClient() {
     }
 
     const clientIds: Record<string, string | undefined> = {
-      google_health: process.env.NEXT_PUBLIC_GOOGLE_HEALTH_CLIENT_ID,
+      google_health:
+        process.env.NEXT_PUBLIC_GOOGLE_HEALTH_CLIENT_ID ??
+        state?.workerHeartbeat?.googleHealthClientId,
       whoop: process.env.NEXT_PUBLIC_WHOOP_CLIENT_ID,
       garmin_agg: process.env.NEXT_PUBLIC_GARMIN_CLIENT_ID,
     };
@@ -457,7 +460,12 @@ export default function DashboardClient() {
   }
 
   async function handleEnqueueCommand(
-    type: "sync_now" | "disconnect_provider" | "delete_user_data",
+    type:
+      | "sync_now"
+      | "disconnect_provider"
+      | "delete_user_data"
+      | "log_water"
+      | "log_weight",
     payload: Record<string, unknown>,
   ) {
     setError(null);
@@ -742,6 +750,55 @@ export default function DashboardClient() {
                 unit="ml"
                 colorVar="var(--data-water)"
               />
+            </div>
+
+            <div className="bh-card flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium text-ink">Catat cepat</span>
+                <button
+                  type="button"
+                  onClick={() => handleEnqueueCommand("log_water", { ml: 250 })}
+                  className="bh-btn"
+                >
+                  +250 ml Air
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleEnqueueCommand("log_water", { ml: 500 })}
+                  className="bh-btn"
+                >
+                  +500 ml Air
+                </button>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const kg = Number(quickWeight.replace(",", "."));
+                  if (!Number.isFinite(kg) || kg < 20 || kg > 350) {
+                    setError("Masukkan berat badan valid (20–350 kg).");
+                    return;
+                  }
+                  setQuickWeight("");
+                  void handleEnqueueCommand("log_weight", { kg });
+                }}
+                className="flex items-center gap-2"
+              >
+                <label htmlFor="quick-weight-input" className="sr-only">
+                  Berat badan (kg)
+                </label>
+                <input
+                  id="quick-weight-input"
+                  type="text"
+                  inputMode="decimal"
+                  value={quickWeight}
+                  onChange={(e) => setQuickWeight(e.target.value)}
+                  placeholder="Berat (kg)"
+                  className="bh-input w-28"
+                />
+                <button type="submit" className="bh-btn bh-btn--primary">
+                  Simpan
+                </button>
+              </form>
             </div>
 
             <div className="grid gap-4 md:grid-cols-3">

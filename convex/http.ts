@@ -77,6 +77,9 @@ http.route({
       uptimeSec: Number(body.uptimeSec ?? 0),
       queueDepth: Number(body.queueDepth ?? 0),
       memoryBytes: Number(body.memoryBytes ?? 0),
+      googleHealthClientId: body.googleHealthClientId
+        ? String(body.googleHealthClientId)
+        : undefined,
     });
     return json(res);
   }),

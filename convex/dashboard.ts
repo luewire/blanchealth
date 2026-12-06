@@ -277,6 +277,8 @@ export const enqueueCommand = mutation({
       v.literal("validate_secret"),
       v.literal("delete_user_data"),
       v.literal("refresh_config"),
+      v.literal("log_water"),
+      v.literal("log_weight"),
     ),
     payloadJson: v.string(),
     idempotencyKey: v.string(),

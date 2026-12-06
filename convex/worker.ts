@@ -10,6 +10,8 @@ export const ALLOWED_COMMAND_TYPES = new Set([
   "validate_secret",
   "delete_user_data",
   "refresh_config",
+  "log_water",
+  "log_weight",
 ]);
 
 export const claimCommand = internalMutation({
@@ -124,6 +126,7 @@ export const recordHeartbeat = internalMutation({
     uptimeSec: v.number(),
     queueDepth: v.number(),
     memoryBytes: v.number(),
+    googleHealthClientId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
