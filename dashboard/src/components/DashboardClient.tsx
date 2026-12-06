@@ -857,25 +857,56 @@ export default function DashboardClient() {
             <div className="grid gap-6 md:grid-cols-2">
               <section className="bh-card space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-semibold text-ink">Ringkasan pagi</h2>
-                  <span className="bh-chip">07:00 WIB</span>
+                  <h2 className="text-lg font-semibold text-ink">
+                    Rekomendasi hari ini
+                  </h2>
+                  <span className="bh-chip">
+                    {dailyHour.toString().padStart(2, "0")}:00 WIB
+                  </span>
                 </div>
-                <p className="text-sm text-ink-2 leading-relaxed">
-                  {todaySummary?.sleepMinutes
-                    ? todaySummary.sleepMinutes < 360
-                      ? `Tidur semalam ${Math.floor(todaySummary.sleepMinutes / 60)} j ${todaySummary.sleepMinutes % 60} m (singkat) — prioritaskan sarapan tinggi protein & kurangi gula. `
-                      : `Tidur semalam ${Math.floor(todaySummary.sleepMinutes / 60)} j ${todaySummary.sleepMinutes % 60} m (cukup) — pertahankan ritme energi hari ini. `
-                    : ""}
-                  {state.summaries.length >= 2
-                    ? `Asupan kemarin ${state.summaries[state.summaries.length - 2].caloriesKcal.toLocaleString("id-ID")} kkal dengan protein ${Math.round(state.summaries[state.summaries.length - 2].proteinGrams)} g. `
-                    : ""}
-                  {todaySummary?.weightKg
-                    ? `Berat terakhir ${todaySummary.weightKg.toFixed(1).replace(".", ",")} kg. `
-                    : ""}
-                  {(todaySummary?.steps ?? 0) >= 8000
-                    ? `Aktivitas tinggi (${(todaySummary?.steps ?? 0).toLocaleString("id-ID")} langkah) — target air dinaikkan +${(todaySummary?.steps ?? 0) >= 10000 ? 500 : 300} ml menjadi ${(targetWater + ((todaySummary?.steps ?? 0) >= 10000 ? 500 : 300)).toLocaleString("id-ID")} ml.`
-                    : `Fokus hari ini: penuhi target air ${targetWater.toLocaleString("id-ID")} ml.`}
-                </p>
+                {(() => {
+                  const kcalNow = Math.round(todaySummary?.caloriesKcal ?? 0);
+                  const proteinNow = Math.round(todaySummary?.proteinGrams ?? 0);
+                  const waterNow = Math.round(todaySummary?.waterMl ?? 0);
+                  const stepsNow = todaySummary?.steps ?? 0;
+                  const sleepMin = todaySummary?.sleepMinutes;
+                  const boostMl = stepsNow >= 10000 ? 500 : stepsNow >= 8000 ? 300 : 0;
+                  const waterGoal = targetWater + boostMl;
+                  const remKcal = Math.max(0, targetCalories - kcalNow);
+                  const remProtein = Math.max(0, targetProtein - proteinNow);
+                  const remWater = Math.max(0, waterGoal - waterNow);
+                  const ghConn = state.connections.find((c) => c.provider === "google_health");
+                  const ghOk = ghConn?.state === "connected";
+
+                  return (
+                    <ul className="space-y-2 text-sm text-ink-2">
+                      <li>
+                        <span className="font-medium text-ink">Nutrisi: </span>
+                        {kcalNow === 0
+                          ? `Target hari ini ${targetCalories.toLocaleString("id-ID")} kkal & ${targetProtein} g protein. Mulai catat makanan lewat foto/teks di Telegram.`
+                          : remKcal > 0
+                            ? `Tersisa ~${remKcal.toLocaleString("id-ID")} kkal dan ${remProtein} g protein menuju target harian.`
+                            : `Target kalori terpenuhi (${kcalNow.toLocaleString("id-ID")} kkal). Jaga kecukupan protein (${proteinNow}/${targetProtein} g).`}
+                      </li>
+                      <li>
+                        <span className="font-medium text-ink">Tidur &amp; Aktivitas: </span>
+                        {sleepMin
+                          ? sleepMin < 360
+                            ? `Tidur ${Math.floor(sleepMin / 60)} j ${sleepMin % 60} m (singkat) — pilih makanan tinggi protein & batasi gula hari ini.`
+                            : `Tidur ${Math.floor(sleepMin / 60)} j ${sleepMin % 60} m (cukup) dengan ${stepsNow.toLocaleString("id-ID")} langkah.`
+                          : ghOk
+                            ? "Google Health terhubung — klik Sinkron di tab Perangkat untuk menarik tidur & langkah terbaru."
+                            : "Hubungkan Google Health di tab Perangkat agar tidur & langkah Fitbit Air masuk ke rekomendasi ini."}
+                      </li>
+                      <li>
+                        <span className="font-medium text-ink">Hidrasi: </span>
+                        {remWater > 0
+                          ? `Minum ${remWater.toLocaleString("id-ID")} ml lagi untuk mencapai ${waterGoal.toLocaleString("id-ID")} ml${boostMl > 0 ? ` (+${boostMl} ml karena ${stepsNow.toLocaleString("id-ID")} langkah)` : ""}.`
+                          : `Target hidrasi ${waterGoal.toLocaleString("id-ID")} ml hari ini tercapai.`}
+                      </li>
+                    </ul>
+                  );
+                })()}
                 {state.summaries.length > 0 && (
                   <p className="text-xs text-muted">
                     Konsistensi 7 hari:{" "}
