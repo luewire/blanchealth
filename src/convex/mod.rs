@@ -198,14 +198,18 @@ impl<'a> ConvexClient<'a> {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "workerId": self.config.worker_id,
             "version": env!("CARGO_PKG_VERSION"),
             "uptimeSec": uptime_sec,
             "queueDepth": queue_depth,
             "memoryBytes": memory_bytes,
-            "googleHealthClientId": google_health_client_id,
         });
+        if let Some(cid) = google_health_client_id
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("googleHealthClientId".to_owned(), serde_json::json!(cid));
+        }
         self.http
             .post(format!("{}/worker/heartbeat", self.config.site_url))
             .bearer_auth(&self.config.worker_token)
@@ -448,24 +452,39 @@ impl<'a> ConvexClient<'a> {
 
     #[allow(dead_code)]
     pub async fn push_daily_summary(&self, s: &DailySummaryRow) -> Result<()> {
+        let mut body = serde_json::json!({
+            "localUserId": s.local_user_id,
+            "localDate": s.local_date,
+            "caloriesKcal": s.calories_kcal,
+            "proteinGrams": s.protein_grams,
+            "carbsGrams": s.carbs_grams,
+            "fatGrams": s.fat_grams,
+            "waterMl": s.water_ml,
+        });
+        if let Some(obj) = body.as_object_mut() {
+            if let Some(v) = s.sleep_minutes {
+                obj.insert("sleepMinutes".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = s.steps {
+                obj.insert("steps".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = s.weight_kg {
+                obj.insert("weightKg".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = &s.weight_source {
+                obj.insert("weightSource".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = &s.sleep_source {
+                obj.insert("sleepSource".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = &s.steps_source {
+                obj.insert("stepsSource".to_owned(), serde_json::json!(v));
+            }
+        }
         self.http
             .post(format!("{}/worker/summaries", self.config.site_url))
             .bearer_auth(&self.config.worker_token)
-            .json(&serde_json::json!({
-                "localUserId": s.local_user_id,
-                "localDate": s.local_date,
-                "caloriesKcal": s.calories_kcal,
-                "proteinGrams": s.protein_grams,
-                "carbsGrams": s.carbs_grams,
-                "fatGrams": s.fat_grams,
-                "waterMl": s.water_ml,
-                "sleepMinutes": s.sleep_minutes,
-                "steps": s.steps,
-                "weightKg": s.weight_kg,
-                "weightSource": s.weight_source,
-                "sleepSource": s.sleep_source,
-                "stepsSource": s.steps_source,
-            }))
+            .json(&body)
             .send()
             .await?
             .error_for_status()?;

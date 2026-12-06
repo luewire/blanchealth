@@ -460,8 +460,10 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
         };
         tx.commit().await?;
         let response = if let Some(food) = name {
-            if let Some(cfg) = state.convex.as_ref() {
-                let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
+            if let Some(cfg) = state.convex.as_ref()
+                && let Err(err) = push_user_today_summary(&state.db, &state.http, cfg, user_id).await
+            {
+                log::warn!("push_user_today_summary failed for user {user_id}: {err:#}");
             }
             let totals = today_totals(&state.db, user_id, Utc::now()).await?;
             format!(

@@ -209,7 +209,25 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     if (!verifyWorkerToken(request)) return unauthorized();
     const body = await request.json();
-    const res = await ctx.runMutation(internal.worker.pushDailySummary, body);
+    const res = await ctx.runMutation(internal.worker.pushDailySummary, {
+      localUserId: Number(body.localUserId),
+      localDate: String(body.localDate ?? ""),
+      caloriesKcal: Number(body.caloriesKcal ?? 0),
+      proteinGrams: Number(body.proteinGrams ?? 0),
+      carbsGrams: Number(body.carbsGrams ?? 0),
+      fatGrams: Number(body.fatGrams ?? 0),
+      waterMl: Number(body.waterMl ?? 0),
+      sleepMinutes:
+        typeof body.sleepMinutes === "number" ? body.sleepMinutes : undefined,
+      steps: typeof body.steps === "number" ? body.steps : undefined,
+      weightKg: typeof body.weightKg === "number" ? body.weightKg : undefined,
+      weightSource:
+        typeof body.weightSource === "string" ? body.weightSource : undefined,
+      sleepSource:
+        typeof body.sleepSource === "string" ? body.sleepSource : undefined,
+      stepsSource:
+        typeof body.stepsSource === "string" ? body.stepsSource : undefined,
+    });
     return json(res);
   }),
 });

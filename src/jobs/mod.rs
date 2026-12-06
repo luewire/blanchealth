@@ -32,6 +32,22 @@ pub async fn convex_worker_loop(state: Arc<AppState>) {
     let mut last_settings_ms = 0_i64;
     let mut ticker = tokio::time::interval(Duration::from_secs(10));
 
+    // Sinkronkan ringkasan hari ini untuk semua user aktif saat worker mulai
+    if let Ok(user_ids) = sqlx::query_scalar::<_, i64>("SELECT user_id FROM users").fetch_all(&state.db).await {
+        for raw_uid in user_ids {
+            if let Err(err) = crate::convex::push_user_today_summary(
+                &state.db,
+                &state.http,
+                config,
+                UserId(raw_uid),
+            )
+            .await
+            {
+                log::warn!("Initial push_user_today_summary failed for user {raw_uid}: {err:#}");
+            }
+        }
+    }
+
     loop {
         ticker.tick().await;
 
