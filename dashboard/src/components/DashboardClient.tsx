@@ -173,6 +173,18 @@ export default function DashboardClient() {
     const savedAuth = window.localStorage.getItem(STORAGE_KEY);
     if (savedAuth) {
       setAuthId(savedAuth);
+      try {
+        const cached = window.localStorage.getItem(`blanchealth_cache_${savedAuth}`);
+        if (cached) {
+          const parsed = JSON.parse(cached) as DashboardState;
+          if (parsed?.user) {
+            setState(parsed);
+            setLoading(false);
+          }
+        }
+      } catch {
+        // ignore cache parse errors
+      }
     } else if (window.sessionStorage.getItem("blanchealth_demo") === "1") {
       setDemoMode(true);
       setState(DEMO_STATE);
@@ -229,8 +241,14 @@ export default function DashboardClient() {
       setState(data);
       if (!data) {
         window.localStorage.removeItem(STORAGE_KEY);
+        window.localStorage.removeItem(`blanchealth_cache_${id}`);
         setAuthId("");
         return;
+      }
+      try {
+        window.localStorage.setItem(`blanchealth_cache_${id}`, JSON.stringify(data));
+      } catch {
+        // ignore quota errors
       }
       if (data?.settings) {
         setTimezone(data.settings.timezone);
@@ -264,11 +282,17 @@ export default function DashboardClient() {
       { externalAuthId: authId },
       (data: DashboardState | null) => {
         setState(data);
-      if (!data) {
-        window.localStorage.removeItem(STORAGE_KEY);
-        setAuthId("");
-        return;
-      }
+        if (!data) {
+          window.localStorage.removeItem(STORAGE_KEY);
+          window.localStorage.removeItem(`blanchealth_cache_${authId}`);
+          setAuthId("");
+          return;
+        }
+        try {
+          window.localStorage.setItem(`blanchealth_cache_${authId}`, JSON.stringify(data));
+        } catch {
+          // ignore quota errors
+        }
         setLoading(false);
         if (data?.settings) {
           setTimezone(data.settings.timezone);

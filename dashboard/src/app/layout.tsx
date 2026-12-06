@@ -21,7 +21,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="id" className={inter.variable}>
+    <html lang="id" data-theme="light" className={inter.variable}>
+      <head>
+        <link
+          rel="preconnect"
+          href="https://healthy-heron-707.convex.cloud"
+          crossOrigin="anonymous"
+        />
+      </head>
       <body>{children}</body>
     </html>
   );
