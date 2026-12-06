@@ -285,7 +285,7 @@ export function LoginScreen({
                         setManualCode(e.target.value.toUpperCase())
                       }
                       placeholder="Contoh: A7K9M2"
-                      className="bh-input bh-mono mt-2 tracking-widest uppercase"
+                      className="bh-input bh-mono mt-2"
                     />
                   </div>
                   <button
