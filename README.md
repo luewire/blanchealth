@@ -55,16 +55,57 @@ Telegram ──▶ Bot Rust (long polling) ──▶ Gemini API (estimasi nutris
 
 ---
 
-## Struktur Direktori
+## Struktur Direktori & Pemetaan File
 
-```text
-.
-├── src/           # Source code bot Rust (Telegram, Gemini AI, SQLite, Google Health, Whoop, Convex bridge)
-├── migrations/    # Skema & migrasi database SQLite
-├── convex/        # Schema, query, mutation, dan fungsi admin Convex
-├── dashboard/     # Aplikasi Next.js App Router (/, /app, /admin, /privacy)
-└── deploy/        # Script instalasi VPS (install_vps.sh) & unit systemd (blanchealth.service)
-```
+Agar mudah dibedakan di GitHub tanpa memecah konfigurasi deploy Vercel (`dashboard/`) dan VPS (`src/`), seluruh bagian dipisahkan secara modular sebagai berikut:
+
+### 1. Bot Telegram & Worker VPS (Rust + SQLite)
+- `Cargo.toml`, `Cargo.lock` — Dependensi dan konfigurasi binary Rust.
+- `src/main.rs` — Entry point bot, HTTP client, dan inisialisasi scheduler.
+- `src/channels/` — Handler pesan Telegram (`telegram.rs`), WhatsApp, dan LINE.
+- `src/ai/mod.rs` — Estimasi nutrisi foto/teks, validasi Nutrition Facts & kopi/minuman, serta **multi-provider BYOK** (Gemini, Claude, OpenRouter, OpenAI, Groq).
+- `src/db/` & `migrations/` — Skema SQLite, riwayat makanan, *food memory*, *sleep quality assessment*, dan *idempotency log*.
+- `src/providers/` — Adapter & auto-sync wearable (`google_health.rs`, `whoop.rs`, `garmin_agg.rs`).
+- `src/jobs/mod.rs` — Loop background auto-sync (tiap 5 menit), PKCE OAuth exchange, Morning Coach, dan Daily Report.
+- `src/convex/mod.rs` — Bridge sinkronisasi antara SQLite VPS dan Convex Cloud.
+- `deploy/` — Script instalasi VPS (`install_vps.sh`) dan unit systemd (`blanchealth.service`).
+
+### 2. Backend Sinkronisasi (Convex)
+- `convex/schema.ts` — Skema tabel Convex (`users`, `invites`, `dailySummaries`, `connections`, `commands`, `secrets`, `oauthSessions`, `adminSessions`, dll.).
+- `convex/dashboard.ts` — Query/mutation dashboard pengguna (login Telegram, settings, `enqueueCommand`, `importWearableSummaries`, OAuth session).
+- `convex/admin.ts` — Query/mutation khusus konsol admin dengan verifikasi sesi & peran `admin`.
+- `convex/worker.ts`, `convex/workerAuth.ts`, `convex/http.ts` — Endpoint komunikasi worker VPS.
+
+### 3. Landing Page Publik (`/`)
+- `dashboard/src/app/(marketing)/page.tsx`, `layout.tsx`, `landing.css` — Halaman utama publik, alur kerja, contoh ringkasan, jadwal, dan privasi.
+- `dashboard/src/components/landing/` — Komponen khusus landing (`LandingNav.tsx`, `CommandMetricsSwitcher.tsx`, `ScheduleFlowDiagram.tsx`, `FaqAccordion.tsx`, `TelegramActionRow.tsx`, `SessionRedirect.tsx`).
+- `dashboard/src/components/kiln/` — `EnergyRamp.tsx` dan `ThemeToggle.tsx`.
+- `dashboard/src/components/ui/WorkflowDeck.tsx` — Kartu interaktif 3 tahap alur BlancHealth.
+
+### 4. Dashboard Pengguna (`/app` & `/privacy`)
+- `dashboard/src/app/(user)/app/page.tsx` — Halaman utama dashboard pengguna.
+- `dashboard/src/app/(user)/privacy/page.tsx` — Halaman kebijakan privasi.
+- `dashboard/src/app/(user)/globals.css`, `tokens.css`, `base.css` — Styling dan tema *charcoal* + hijau khusus area pengguna.
+- `dashboard/src/components/DashboardClient.tsx` — Ringkasan harian (kalori, protein, karbo, lemak), navigasi riwayat 14 hari, verifikasi kualitas tidur, catatan makanan, input cepat, dan tab Perangkat/Kanal/Target/Akun.
+- `dashboard/src/components/AuthOnboarding.tsx` — Layar masuk kode Telegram, onboarding, dan mode Demo.
+- `dashboard/src/components/DataViz.tsx` — Grafik tren 7 hari, `DotMatrixTrend`, `MeterBar`, `ProgressRing`, dan `Sparkline`.
+- `dashboard/src/lib/wearableImport.ts` — Parser client-side CSV/ZIP export Garmin Connect & Whoop.
+- `dashboard/src/app/api/oauth/[provider]/callback/route.ts` — OAuth callback Google Health & Whoop.
+
+### 5. Dashboard Admin (`/admin/*`)
+- `dashboard/src/app/(admin)/admin/page.tsx` — Ringkasan operasional worker & antrean.
+- `dashboard/src/app/(admin)/admin/pengguna/page.tsx` — Daftar pengguna, filter status wearable/kunci AI, dan detail operasional (tanpa data nutrisi pribadi).
+- `dashboard/src/app/(admin)/admin/undangan/page.tsx` — Pengelolaan kode undangan beta.
+- `dashboard/src/app/(admin)/admin/antrean/page.tsx` — Pemantauan antrean perintah & event.
+- `dashboard/src/app/(admin)/admin/integrasi/page.tsx` — Status integrasi & OAuth.
+- `dashboard/src/app/(admin)/admin.css` & `layout.tsx` — Styling & layout terisolasi area admin.
+- `dashboard/src/components/admin/` — `AdminProvider.tsx`, `AdminShell.tsx`, `QueueLedger.tsx`, `StateViews.tsx`.
+- `dashboard/src/lib/adminClient.ts`, `demoAdmin.ts` — Client & data contoh konsol admin.
+
+### 6. Komponen & Utilitas Bersama (`dashboard/`)
+- `dashboard/src/app/blanc.tokens.css`, `blanc.base.css`, `kiln.tokens.css`, `kiln.admin.tokens.css`, `fonts.ts` — Design tokens & font bersama.
+- `dashboard/src/components/ui/` — Primitif UI (`badge.tsx`, `button.tsx`, `controls.tsx`, `dialog.tsx`, `input.tsx`, `surface.tsx`, `BentoCard.tsx`, `MetricTile.tsx`).
+- `dashboard/src/lib/convexClient.ts`, `crypto.ts`, `utils.ts` — Klien Convex (HTTP & WebSocket realtime), enkripsi kunci AI di browser, dan helper format.
 
 ---
 
