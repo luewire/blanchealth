@@ -585,12 +585,46 @@ pub async fn execute_command(
             if user_id.0 <= 0 {
                 bail!("Akun web belum terhubung ke bot Telegram/WhatsApp (localUserId belum tersedia).");
             }
-            let sync_res = sync_google_health_for_user(db, http, master_key, user_id).await;
-            match sync_res {
-                Ok(_) => {
-                    if let Some(cfg) = convex {
-                        let client = ConvexClient { http, config: cfg };
-                        if let Err(err) = push_user_recent_summaries(db, http, cfg, user_id, 7).await {
+            let has_gh: Option<String> = sqlx::query_scalar(
+                "SELECT provider FROM oauth_connections WHERE user_id = ? AND provider = 'google_health' AND status = 'active'",
+            )
+            .bind(user_id)
+            .fetch_optional(db)
+            .await
+            .unwrap_or(None);
+            let has_whoop: Option<String> = sqlx::query_scalar(
+                "SELECT provider FROM oauth_connections WHERE user_id = ? AND provider = 'whoop' AND status = 'active'",
+            )
+            .bind(user_id)
+            .fetch_optional(db)
+            .await
+            .unwrap_or(None);
+
+            let mut any_ok = false;
+            let mut last_err: Option<anyhow::Error> = None;
+
+            if has_gh.is_some() || has_whoop.is_none() {
+                match sync_google_health_for_user(db, http, master_key, user_id).await {
+                    Ok(_) => {
+                        any_ok = true;
+                        if let Some(cfg) = convex {
+                            let client = ConvexClient { http, config: cfg };
+                            let _ = client
+                                .report_connection_status(
+                                    user_id.0,
+                                    "google_health",
+                                    "connected",
+                                    Some(chrono::Utc::now().timestamp_millis()),
+                                    None,
+                                )
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        if has_gh.is_some()
+                            && let Some(cfg) = convex
+                        {
+                            let client = ConvexClient { http, config: cfg };
                             let _ = client
                                 .report_connection_status(
                                     user_id.0,
@@ -600,34 +634,53 @@ pub async fn execute_command(
                                     Some(&err.to_string()),
                                 )
                                 .await;
-                            return Err(err);
                         }
-                        let _ = client
-                            .report_connection_status(
-                                user_id.0,
-                                "google_health",
-                                "connected",
-                                Some(chrono::Utc::now().timestamp_millis()),
-                                None,
-                            )
-                            .await;
+                        last_err = Some(err);
                     }
                 }
-                Err(err) => {
-                    if let Some(cfg) = convex {
-                        let client = ConvexClient { http, config: cfg };
-                        let _ = client
-                            .report_connection_status(
-                                user_id.0,
-                                "google_health",
-                                "connected",
-                                None,
-                                Some(&err.to_string()),
-                            )
-                            .await;
+            }
+
+            if has_whoop.is_some() {
+                match crate::providers::whoop::sync_whoop_for_user(db, http, master_key, user_id).await {
+                    Ok(_) => {
+                        any_ok = true;
+                        if let Some(cfg) = convex {
+                            let client = ConvexClient { http, config: cfg };
+                            let _ = client
+                                .report_connection_status(
+                                    user_id.0,
+                                    "whoop",
+                                    "connected",
+                                    Some(chrono::Utc::now().timestamp_millis()),
+                                    None,
+                                )
+                                .await;
+                        }
                     }
-                    return Err(err);
+                    Err(err) => {
+                        if let Some(cfg) = convex {
+                            let client = ConvexClient { http, config: cfg };
+                            let _ = client
+                                .report_connection_status(
+                                    user_id.0,
+                                    "whoop",
+                                    "connected",
+                                    None,
+                                    Some(&err.to_string()),
+                                )
+                                .await;
+                        }
+                        last_err = Some(err);
+                    }
                 }
+            }
+
+            if any_ok {
+                if let Some(cfg) = convex {
+                    push_user_recent_summaries(db, http, cfg, user_id, 7).await?;
+                }
+            } else if let Some(err) = last_err {
+                return Err(err);
             }
         }
         "disconnect_provider" => {

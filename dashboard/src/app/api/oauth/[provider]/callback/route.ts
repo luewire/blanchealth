@@ -20,7 +20,7 @@ export async function GET(
   if (error || !code || !state) {
     return NextResponse.redirect(
       new URL(
-        `/?oauth=failed&provider=${encodeURIComponent(provider)}&reason=${encodeURIComponent(error ?? "missing_params")}`,
+        `/app?oauth=failed&provider=${encodeURIComponent(provider)}&reason=${encodeURIComponent(error ?? "missing_params")}`,
         request.url,
       ),
     );
@@ -42,7 +42,7 @@ export async function GET(
     });
     return NextResponse.redirect(
       new URL(
-        `/?oauth=verifying&provider=${encodeURIComponent(provider)}`,
+        `/app?oauth=verifying&provider=${encodeURIComponent(provider)}`,
         request.url,
       ),
     );
@@ -50,7 +50,7 @@ export async function GET(
     const msg = err instanceof Error ? err.message : "callback_failed";
     return NextResponse.redirect(
       new URL(
-        `/?oauth=failed&provider=${encodeURIComponent(provider)}&reason=${encodeURIComponent(msg)}`,
+        `/app?oauth=failed&provider=${encodeURIComponent(provider)}&reason=${encodeURIComponent(msg)}`,
         request.url,
       ),
     );

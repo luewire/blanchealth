@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as admin from "../admin.js";
 import type * as dashboard from "../dashboard.js";
 import type * as http from "../http.js";
 import type * as worker from "../worker.js";
@@ -20,6 +21,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  admin: typeof admin;
   dashboard: typeof dashboard;
   http: typeof http;
   worker: typeof worker;

@@ -1,5 +1,7 @@
 "use client";
 
+import { fmtID } from "@/lib/utils";
+
 export function ProgressRing({
   label,
   value,
@@ -15,60 +17,60 @@ export function ProgressRing({
 }) {
   const safeTarget = Math.max(1, target);
   const pct = Math.min(100, Math.round((value / safeTarget) * 100));
-  const r = 42;
+  const r = 38;
   const c = 2 * Math.PI * r;
   const offset = c - (pct / 100) * c;
 
   return (
-    <div className="bh-card flex items-center gap-4">
+    <div className="flex items-center gap-4 rounded-card border border-rule bg-paper-2 p-4 shadow-card">
       <svg
-        width="104"
-        height="104"
-        viewBox="0 0 104 104"
+        width="92"
+        height="92"
+        viewBox="0 0 92 92"
         role="img"
-        aria-label={`${label}: ${Math.round(value)} dari ${target} ${unit} (${pct}%)`}
+        aria-label={`${label}: ${fmtID(Math.round(value))} dari ${fmtID(target)} ${unit} (${pct}%)`}
         className="shrink-0"
       >
         <circle
-          cx="52"
-          cy="52"
+          cx="46"
+          cy="46"
           r={r}
           fill="none"
-          strokeWidth="10"
-          className="bh-ring-track"
+          strokeWidth="8"
+          stroke="var(--data-track)"
         />
         <circle
-          cx="52"
-          cy="52"
+          cx="46"
+          cy="46"
           r={r}
           fill="none"
-          strokeWidth="10"
+          strokeWidth="8"
           strokeLinecap="round"
           stroke={colorVar}
           strokeDasharray={c}
           strokeDashoffset={offset}
-          transform="rotate(-90 52 52)"
-          className="bh-ring-fill"
+          transform="rotate(-90 46 46)"
+          className="transition-[stroke-dashoffset] duration-300 ease-out"
         />
         <text
-          x="52"
-          y="56"
+          x="46"
+          y="50"
           textAnchor="middle"
-          fill="var(--fg-primary)"
-          fontSize="16"
+          fill="var(--color-ink)"
+          fontSize="14"
           fontWeight="600"
-          className="bh-mono"
+          className="font-mono bh-num"
         >
           {pct}%
         </text>
       </svg>
       <div className="min-w-0">
         <div className="text-sm font-medium text-ink-2">{label}</div>
-        <div className="mt-1 text-2xl font-semibold text-ink bh-mono">
-          {Math.round(value).toLocaleString("id-ID")}
+        <div className="mt-1 text-2xl font-semibold text-ink bh-figure">
+          {fmtID(Math.round(value))}
         </div>
-        <div className="text-xs text-muted">
-          dari {target.toLocaleString("id-ID")} {unit}
+        <div className="text-xs text-muted bh-num">
+          dari {fmtID(target)} {unit}
         </div>
       </div>
     </div>
@@ -86,15 +88,15 @@ export function Sparkline({
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = Math.max(0.1, max - min);
-  const w = 120;
-  const h = 36;
-  const points = values
-    .map((v, i) => {
-      const x = (i / (values.length - 1)) * (w - 8) + 4;
-      const y = h - 4 - ((v - min) / span) * (h - 8);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+  const w = 112;
+  const h = 34;
+  const pts = values.map((v, i) => {
+    const x = (i / (values.length - 1)) * (w - 8) + 4;
+    const y = h - 5 - ((v - min) / span) * (h - 10);
+    return { x, y };
+  });
+  const points = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const last = pts[pts.length - 1];
 
   return (
     <svg
@@ -107,12 +109,13 @@ export function Sparkline({
     >
       <polyline
         fill="none"
-        stroke="var(--accent-main)"
-        strokeWidth="2"
+        stroke="var(--color-accent)"
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
         points={points}
       />
+      <circle cx={last.x} cy={last.y} r="3" fill="var(--color-accent)" />
     </svg>
   );
 }
@@ -126,7 +129,7 @@ export function CalorieBarChart({
 }) {
   if (days.length === 0) {
     return (
-      <p className="mt-4 text-sm text-muted">
+      <p className="py-8 text-sm text-muted">
         Belum ada data kalori 7 hari terakhir.
       </p>
     );
@@ -134,56 +137,84 @@ export function CalorieBarChart({
 
   const maxVal = Math.max(target * 1.15, ...days.map((d) => d.calories), 100);
   const h = 156;
-  const targetY = h - Math.round((target / maxVal) * (h - 28)) - 20;
+  const topPad = 14;
+  const baseLine = h - 22;
+  const chartH = baseLine - topPad;
+  const targetY = baseLine - Math.round((target / maxVal) * chartH);
+  const colW = 64;
+  const totalW = days.length * colW;
 
   return (
-    <div className="mt-4">
+    <div className="space-y-2">
       <svg
-        viewBox={`0 0 ${days.length * 64} ${h}`}
+        viewBox={`0 0 ${totalW} ${h}`}
         className="w-full h-44"
         role="img"
-        aria-label={`Grafik batang kalori 7 hari dengan target ${target} kkal`}
+        aria-label={`Grafik batang kalori 7 hari dengan target ${fmtID(target)} kkal`}
       >
         <line
           x1="0"
-          y1={h - 20}
-          x2={days.length * 64}
-          y2={h - 20}
-          stroke="var(--border-subtle)"
+          y1={baseLine}
+          x2={totalW}
+          y2={baseLine}
+          stroke="var(--color-rule-strong)"
           strokeWidth="1"
         />
         <line
           x1="0"
           y1={targetY}
-          x2={days.length * 64}
+          x2={totalW}
           y2={targetY}
-          stroke="var(--accent-main)"
-          strokeDasharray="4 4"
-          strokeWidth="1.5"
+          stroke="var(--color-muted)"
+          strokeDasharray="3 4"
+          strokeWidth="1"
         />
         {days.map((d, i) => {
-          const barH = Math.max(6, Math.round((d.calories / maxVal) * (h - 36)));
-          const x = i * 64 + 14;
-          const y = h - 20 - barH;
+          const isToday = i === days.length - 1;
+          const overTarget = d.calories > target;
+          const barH =
+            d.calories > 0
+              ? Math.max(4, Math.round((d.calories / maxVal) * chartH))
+              : 0;
+          const x = i * colW + 16;
+          const y = baseLine - barH;
           return (
             <g key={d.date}>
-              <title>{`${d.date}: ${d.calories.toLocaleString("id-ID")} kkal`}</title>
-              <rect
-                x={x}
-                y={y}
-                width="36"
-                height={barH}
-                rx="6"
-                fill="var(--accent-main)"
-                opacity={d.calories > target ? 0.95 : 0.72}
-              />
+              <title>{`${d.date}: ${fmtID(Math.round(d.calories))} kkal`}</title>
+              {barH > 0 ? (
+                <rect
+                  x={x}
+                  y={y}
+                  width="32"
+                  height={barH}
+                  rx="4"
+                  fill={
+                    isToday
+                      ? "var(--color-accent)"
+                      : overTarget
+                        ? "var(--data-fat)"
+                        : "var(--color-ink)"
+                  }
+                  opacity={isToday ? 1 : overTarget ? 0.85 : 0.22}
+                />
+              ) : (
+                <rect
+                  x={x}
+                  y={baseLine - 2}
+                  width="32"
+                  height="2"
+                  rx="1"
+                  fill="var(--data-track)"
+                />
+              )}
               <text
-                x={x + 18}
-                y={h - 4}
+                x={x + 16}
+                y={h - 5}
                 textAnchor="middle"
-                fill="var(--fg-muted)"
+                fill={isToday ? "var(--color-ink)" : "var(--color-muted)"}
+                fontWeight={isToday ? "600" : "400"}
                 fontSize="11"
-                className="bh-mono"
+                className="font-mono bh-num"
               >
                 {d.date.slice(5)}
               </text>
@@ -191,23 +222,35 @@ export function CalorieBarChart({
           );
         })}
       </svg>
-      <p className="mt-2 text-xs text-muted">
-        Garis putus-putus menunjukkan target harian {target.toLocaleString("id-ID")} kkal.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+        <span>Garis putus-putus: target {fmtID(target)} kkal</span>
+        <span className="inline-flex items-center gap-3">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-2 rounded-[2px] bg-accent" />
+            <span>Hari ini</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-2 rounded-[2px] bg-fat" />
+            <span>Melebihi target</span>
+          </span>
+        </span>
+      </div>
     </div>
   );
 }
 
-export function StripedProgressBar({
+export function MeterBar({
   label,
   value,
   target,
   unit,
+  color = "var(--color-accent)",
 }: {
   label: string;
   value: number;
   target: number;
   unit: string;
+  color?: string;
 }) {
   const safeTarget = Math.max(1, target);
   const pct = Math.min(100, Math.round((value / safeTarget) * 100));
@@ -215,9 +258,9 @@ export function StripedProgressBar({
   return (
     <div className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-2 text-sm">
-        <span className="text-ink-2">{label}</span>
-        <span className="bh-mono font-medium text-ink">
-          {Math.round(value).toLocaleString("id-ID")} / {target.toLocaleString("id-ID")} {unit}
+        <span className="font-medium text-ink-2">{label}</span>
+        <span className="font-mono text-xs text-ink bh-num">
+          {fmtID(Math.round(value))} / {fmtID(target)} {unit}
         </span>
       </div>
       <div
@@ -226,11 +269,14 @@ export function StripedProgressBar({
         aria-valuenow={Math.round(value)}
         aria-valuemin={0}
         aria-valuemax={target}
-        className="h-2.5 w-full overflow-hidden rounded-full bg-paper-2"
+        className="h-2 w-full overflow-hidden rounded-full bg-track"
       >
         <div
-          className="h-full rounded-full bh-bar-striped"
-          style={{ width: `${Math.max(pct, value > 0 ? 4 : 0)}%` }}
+          className="h-full rounded-full"
+          style={{
+            width: `${value > 0 ? Math.max(pct, 3) : 0}%`,
+            backgroundColor: color,
+          }}
         />
       </div>
     </div>
@@ -250,21 +296,17 @@ export function DotMatrixTrend({
   const rows = 5;
 
   return (
-    <div className="space-y-2">
-      {peakLabel && (
-        <div className="flex justify-end">
-          <span className="bh-chip">{peakLabel}</span>
-        </div>
-      )}
+    <div className="space-y-2.5">
       <div className="flex items-end justify-between gap-1.5">
         {values.map((v, colIdx) => {
           const filled = v <= 0 ? 0 : Math.max(1, Math.round((v / max) * rows));
           const isPeak = v > 0 && v === max;
+          const isToday = colIdx === values.length - 1;
           return (
             <div
               key={`${labels[colIdx] ?? colIdx}-${colIdx}`}
-              className="flex flex-col items-center gap-1"
-              title={`${labels[colIdx] ?? ""}: ${v.toLocaleString("id-ID")}`}
+              className="flex flex-col items-center gap-1.5"
+              title={`${labels[colIdx] ?? ""}: ${fmtID(v)} langkah`}
             >
               <div className="flex flex-col-reverse gap-1">
                 {Array.from({ length: rows }).map((_, rowIdx) => {
@@ -272,24 +314,33 @@ export function DotMatrixTrend({
                   return (
                     <span
                       key={rowIdx}
-                      className={`h-2 w-2 rounded-full ${
+                      className={`size-2 rounded-[2px] ${
                         active
                           ? isPeak
                             ? "bg-accent"
-                            : "bg-ink-2/60"
-                          : "bg-paper-2"
+                            : isToday
+                              ? "bg-ink"
+                              : "bg-ink/40"
+                          : "bg-track"
                       }`}
                     />
                   );
                 })}
               </div>
-              <span className="bh-mono text-[10px] text-muted">
-                {(labels[colIdx] ?? "").slice(8, 10) || (labels[colIdx] ?? "")}
+              <span
+                className={`font-mono text-[10px] bh-num ${
+                  isToday ? "font-semibold text-ink" : "text-muted"
+                }`}
+              >
+                {labels[colIdx] ?? ""}
               </span>
             </div>
           );
         })}
       </div>
+      {peakLabel && (
+        <div className="text-xs text-muted text-right">{peakLabel}</div>
+      )}
     </div>
   );
 }

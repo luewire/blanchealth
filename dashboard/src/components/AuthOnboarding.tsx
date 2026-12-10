@@ -3,18 +3,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  Check,
   CheckCircle2,
   Clipboard,
   ExternalLink,
   Moon,
   Send,
-  ShieldCheck,
   Smartphone,
   Sun,
 } from "lucide-react";
 import { anyApi } from "convex/server";
 import { getConvexClient, getRealtimeConvexClient } from "@/lib/convexClient";
 import { maskSecret, sealSecretForVps } from "@/lib/crypto";
+import { Alert, Surface, Well } from "@/components/ui/surface";
+import { BrandMark } from "@/components/BrandMark";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input, Label } from "@/components/ui/input";
 
 export function LoginScreen({
   theme,
@@ -204,83 +209,99 @@ export function LoginScreen({
   const ss = String(secondsLeft % 60).padStart(2, "0");
 
   return (
-    <main className="min-h-dvh bg-paper px-4 py-8 sm:px-8 flex flex-col justify-center">
-      <div className="mx-auto w-full max-w-4xl">
-        <div className="flex justify-end mb-6">
-          <button
-            type="button"
+    <main className="flex min-h-dvh flex-col justify-center bg-paper px-4 py-8 sm:px-8">
+      <div className="mx-auto w-full max-w-4xl space-y-6">
+        <div className="flex items-center justify-between">
+          <Link
+            href="/?landing=1"
+            className="flex items-center gap-2.5 font-semibold text-ink no-underline tracking-tight"
+          >
+            <BrandMark size={20} />
+            <span>BlancHealth</span>
+          </Link>
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={onToggleTheme}
             aria-label="Ubah tema terang atau gelap"
-            className="bh-btn"
           >
-            {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
+            {theme === "light" ? <Moon strokeWidth={1.6} /> : <Sun strokeWidth={1.6} />}
             <span>{theme === "light" ? "Mode gelap" : "Mode terang"}</span>
-          </button>
+          </Button>
         </div>
 
-        <div className="grid gap-8 md:grid-cols-2 items-center">
-          {/* Panel merek kiri (desktop) */}
-          <section className="hidden md:block space-y-5 pr-4">
-            <div className="flex items-center gap-2 text-ink font-semibold text-lg">
-              <ShieldCheck size={22} color="var(--accent-main)" strokeWidth={1.75} />
-              <span>BlancHealth</span>
-            </div>
-            <h1 className="text-2xl font-semibold tracking-tight text-ink">
+        <div className="grid items-center gap-10 md:grid-cols-12">
+          {/* Left editorial summary */}
+          <section className="hidden md:block md:col-span-6 space-y-5 pr-4">
+            <h1 className="text-2xl lg:text-3xl font-semibold tracking-tight text-ink">
               Asisten kesehatan pribadi yang menjaga data Anda tetap di server Anda.
             </h1>
             <ul className="space-y-3 text-sm text-ink-2">
               <li className="flex items-start gap-2.5">
-                <CheckCircle2 size={18} color="var(--accent-main)" className="shrink-0 mt-0.5" />
-                <span>Catatan makanan, tidur, langkah, dan berat badan tersimpan di SQLite VPS pribadi.</span>
+                <CheckCircle2
+                  size={17}
+                  strokeWidth={1.75}
+                  className="mt-0.5 shrink-0 text-accent"
+                />
+                <span>
+                  Catatan makanan, tidur, langkah, dan berat badan tersimpan di SQLite VPS pribadi.
+                </span>
               </li>
               <li className="flex items-start gap-2.5">
-                <CheckCircle2 size={18} color="var(--accent-main)" className="shrink-0 mt-0.5" />
-                <span>Kunci API Gemini dienkripsi di browser sebelum dikirim. Tidak pernah terlihat kembali.</span>
+                <CheckCircle2
+                  size={17}
+                  strokeWidth={1.75}
+                  className="mt-0.5 shrink-0 text-accent"
+                />
+                <span>
+                  Kunci API Gemini dienkripsi di browser sebelum dikirim. Tidak pernah terlihat kembali.
+                </span>
               </li>
               <li className="flex items-start gap-2.5">
-                <CheckCircle2 size={18} color="var(--accent-main)" className="shrink-0 mt-0.5" />
-                <span>Satu dashboard untuk mengatur Telegram, WhatsApp, LINE, dan perangkat wearable.</span>
+                <CheckCircle2
+                  size={17}
+                  strokeWidth={1.75}
+                  className="mt-0.5 shrink-0 text-accent"
+                />
+                <span>
+                  Satu dashboard untuk mengatur Telegram, WhatsApp, LINE, dan perangkat wearable.
+                </span>
               </li>
             </ul>
           </section>
 
-          {/* Kartu masuk */}
-          <section className="bh-card space-y-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xl font-semibold text-ink">
-                Masuk ke BlancHealth
-              </h2>
-            </div>
+          {/* Login card */}
+          <Surface className="md:col-span-6 space-y-5">
+            <h2 className="text-xl font-semibold tracking-tight text-ink">
+              Masuk ke BlancHealth
+            </h2>
 
             {error && (
-              <div role="alert" className="bh-chip bh-chip--danger w-full justify-start">
+              <Alert variant="danger" role="alert">
                 {error}
-              </div>
+              </Alert>
             )}
 
             {step === "idle" && (
               <div className="space-y-4">
                 <form onSubmit={handleVerifyTelegramCode} className="space-y-3">
-                  <div>
-                    <label
-                      htmlFor="telegram-code-input"
-                      className="block text-sm font-medium text-ink-2"
-                    >
+                  <div className="space-y-1.5">
+                    <Label htmlFor="telegram-code-input">
                       Kode masuk dari Telegram
-                    </label>
-                    <p className="mt-1 text-xs text-muted">
-                      Kirim <code className="bh-mono">/login</code> ke{" "}
+                    </Label>
+                    <p className="text-xs text-muted">
+                      Kirim <code>/login</code> ke{" "}
                       <a
                         href={`https://t.me/${botUsername}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="underline"
+                        className="underline decoration-rule-strong underline-offset-4 hover:text-ink"
                       >
                         @{botUsername}
                       </a>{" "}
                       lalu masukkan kodenya di sini:
                     </p>
-                    <input
+                    <Input
                       id="telegram-code-input"
                       type="text"
                       inputMode="text"
@@ -291,16 +312,17 @@ export function LoginScreen({
                         setManualCode(e.target.value.toUpperCase())
                       }
                       placeholder="Contoh: A7K9M2"
-                      className="bh-input bh-mono mt-2"
+                      className="font-mono tracking-wider"
                     />
                   </div>
-                  <button
+                  <Button
                     type="submit"
+                    variant="default"
                     disabled={busy || manualCode.trim().length < 4}
-                    className="bh-btn bh-btn--primary w-full"
+                    className="w-full"
                   >
-                    <span>{busy ? "Memverifikasi…" : "Masuk dengan Kode"}</span>
-                  </button>
+                    {busy ? "Memverifikasi…" : "Masuk dengan Kode"}
+                  </Button>
                 </form>
 
                 <div className="flex items-center gap-3 text-xs text-muted">
@@ -309,23 +331,18 @@ export function LoginScreen({
                   <span className="h-px flex-1 bg-rule" />
                 </div>
 
-                <div className="flex gap-2">
-                  <button
-                    type="button"
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="secondary"
                     disabled={busy}
                     onClick={handleStartTelegramLogin}
-                    className="bh-btn flex-1"
                   >
-                    <Send size={15} strokeWidth={1.75} />
+                    <Send />
                     <span>Tautan Telegram</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onEnterDemo}
-                    className="bh-btn flex-1"
-                  >
+                  </Button>
+                  <Button variant="secondary" onClick={onEnterDemo}>
                     Buka Demo
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -334,45 +351,44 @@ export function LoginScreen({
               <div className="space-y-4">
                 <p className="text-sm text-ink-2">
                   Buka Telegram dan kirim{" "}
-                  <code className="bh-mono font-semibold">/login {loginCode}</code>{" "}
+                  <code className="font-semibold text-ink">/login {loginCode}</code>{" "}
                   atau tekan tombol di bawah:
                 </p>
-                <div className="bh-well text-center">
-                  <div className="bh-mono text-3xl font-semibold text-ink tracking-wider">
+                <Well className="text-center py-5">
+                  <div className="font-mono text-3xl font-semibold text-ink tracking-widest bh-num">
                     {loginCode}
                   </div>
-                  <div className="mt-2 text-xs text-muted bh-mono">
+                  <div className="mt-1.5 font-mono text-xs text-muted bh-num">
                     Berlaku {mm}:{ss}
                   </div>
-                </div>
-                <a
-                  href={`https://t.me/${botUsername}?start=login_${loginCode}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="bh-btn bh-btn--primary w-full"
-                >
-                  <ExternalLink size={16} strokeWidth={1.75} />
-                  <span>Buka Telegram</span>
-                </a>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
+                </Well>
+                <Button variant="default" asChild className="w-full">
+                  <a
+                    href={`https://t.me/${botUsername}?start=login_${loginCode}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <ExternalLink />
+                    <span>Buka Telegram</span>
+                  </a>
+                </Button>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="secondary"
                     onClick={() => void checkLoginStatus(loginCode)}
-                    className="bh-btn flex-1"
                   >
                     Cek Status
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="secondary"
                     onClick={() => {
                       window.sessionStorage.removeItem("bh_login_pending");
                       setLoginCode("");
                       setStep("idle");
                     }}
-                    className="bh-btn flex-1"
                   >
                     Batal
-                  </button>
+                  </Button>
                 </div>
                 <p role="status" className="text-center text-xs text-muted">
                   Menunggu konfirmasi dari bot…
@@ -385,42 +401,52 @@ export function LoginScreen({
                 <p className="text-sm text-ink-2">
                   Kode masuk sudah kedaluwarsa (lebih dari 10 menit). Buat kode baru untuk masuk lewat Telegram.
                 </p>
-                <button
-                  type="button"
+                <Button
+                  variant="default"
                   disabled={busy}
                   onClick={handleStartTelegramLogin}
-                  className="bh-btn bh-btn--primary w-full"
+                  className="w-full"
                 >
                   {busy ? "Menyiapkan kode…" : "Buat kode baru"}
-                </button>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
+                </Button>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="secondary"
                     onClick={() => {
                       setError(null);
                       setStep("idle");
                     }}
-                    className="bh-btn flex-1"
                   >
                     Kembali
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onEnterDemo}
-                    className="bh-btn flex-1"
-                  >
+                  </Button>
+                  <Button variant="secondary" onClick={onEnterDemo}>
                     Buka Demo
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
 
-            <div className="border-t border-rule pt-4 text-center text-xs text-muted">
-              <Link href="/privacy" className="hover:underline">
+            <div className="flex items-center justify-center gap-5 border-t border-rule pt-4 text-xs text-muted">
+              <Link
+                href="/?landing=1"
+                className="no-underline hover:text-ink hover:underline underline-offset-4"
+              >
+                Beranda Situs
+              </Link>
+              <Link
+                href="/privacy"
+                className="no-underline hover:text-ink hover:underline underline-offset-4"
+              >
                 Kebijakan Privasi
               </Link>
+              <Link
+                href="/admin"
+                className="no-underline hover:text-ink hover:underline underline-offset-4"
+              >
+                Admin
+              </Link>
             </div>
-          </section>
+          </Surface>
         </div>
       </div>
     </main>
@@ -440,6 +466,7 @@ export function OnboardingWizard({
   const [agreeLocal, setAgreeLocal] = useState(false);
   const [agreeGemini, setAgreeGemini] = useState(false);
   const [pairCode, setPairCode] = useState("BH-8K4M2P");
+  const [copiedPair, setCopiedPair] = useState(false);
   const [geminiKey, setGeminiKey] = useState("");
   const [secretState, setSecretState] = useState<
     "idle" | "saving" | "validating" | "valid" | "invalid"
@@ -489,23 +516,25 @@ export function OnboardingWizard({
   }
 
   return (
-    <main className="min-h-dvh bg-paper px-4 py-10">
-      <div className="mx-auto max-w-xl bh-card space-y-6">
+    <main className="flex min-h-dvh items-center justify-center bg-paper px-4 py-10">
+      <Surface className="w-full max-w-xl space-y-6">
         <div className="flex items-center justify-between">
           <h1 className="text-xl font-semibold text-ink">
             Siapkan BlancHealth Anda
           </h1>
-          <span className="bh-mono text-xs text-muted">Langkah {step} / 4</span>
+          <span className="font-mono text-xs text-muted bh-num">
+            Langkah {step} / 4
+          </span>
         </div>
 
         <div className="grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
             <div
               key={n}
-              className="h-1.5 rounded-full"
+              className="h-1.5 rounded-full transition-colors"
               style={{
                 background:
-                  n <= step ? "var(--accent-main)" : "var(--bg-subtle)",
+                  n <= step ? "var(--color-accent)" : "var(--data-track)",
               }}
             />
           ))}
@@ -513,16 +542,13 @@ export function OnboardingWizard({
 
         {step === 1 && (
           <div className="space-y-4">
-            <h2 className="text-lg font-semibold text-ink">
+            <h2 className="text-base font-semibold text-ink">
               1. Persetujuan privasi
             </h2>
-            <p className="text-sm text-ink-2">
-              Data makanan, tidur, dan berat badan disimpan di SQLite server
-              pribadi. Pesan WhatsApp dan LINE transit sementara di cloud lalu
-              dihapus setelah diproses. Foto makanan dikirim ke Gemini untuk
-              estimasi nutrisi.
+            <p className="text-sm text-ink-2 leading-relaxed">
+              Data makanan, tidur, dan berat badan disimpan di SQLite server pribadi. Pesan WhatsApp dan LINE transit sementara di cloud lalu dihapus setelah diproses. Foto makanan dikirim ke Gemini untuk estimasi nutrisi.
             </p>
-            <label className="flex items-start gap-2.5 text-sm text-ink">
+            <label className="flex cursor-pointer items-start gap-2.5 text-sm text-ink">
               <input
                 type="checkbox"
                 checked={agreeLocal}
@@ -530,11 +556,10 @@ export function OnboardingWizard({
                 className="mt-1"
               />
               <span>
-                Saya memahami penyimpanan data lokal di server pribadi dan
-                transit sementara pada kanal webhook.
+                Saya memahami penyimpanan data lokal di server pribadi dan transit sementara pada kanal webhook.
               </span>
             </label>
-            <label className="flex items-start gap-2.5 text-sm text-ink">
+            <label className="flex cursor-pointer items-start gap-2.5 text-sm text-ink">
               <input
                 type="checkbox"
                 checked={agreeGemini}
@@ -542,129 +567,125 @@ export function OnboardingWizard({
                 className="mt-1"
               />
               <span>
-                Saya setuju analisis makanan dan pertanyaan wellness diproses
-                menggunakan Gemini API key saya.
+                Saya setuju analisis makanan dan pertanyaan wellness diproses menggunakan Gemini API key saya.
               </span>
             </label>
-            <button
-              type="button"
+            <Button
+              variant="default"
               disabled={!agreeLocal || !agreeGemini}
               onClick={() => setStep(2)}
-              className="bh-btn bh-btn--primary w-full"
+              className="w-full"
             >
               Setuju dan lanjut
-            </button>
+            </Button>
           </div>
         )}
 
         {step === 2 && (
           <div className="space-y-4">
-            <h2 className="text-lg font-semibold text-ink">
+            <h2 className="text-base font-semibold text-ink">
               2. Hubungkan kanal chat
             </h2>
-            <div className="bh-well space-y-3">
+            <Well className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-ink">Telegram</span>
-                <span className="bh-chip bh-chip--ok">Aktif</span>
+                <Badge variant="ok">Aktif</Badge>
               </div>
               <p className="text-xs text-ink-2">
                 Kirim perintah ini ke bot Telegram Anda:
               </p>
               <div className="flex items-center justify-between gap-2">
-                <code className="bh-mono text-sm font-semibold text-ink">
+                <code className="font-mono text-sm font-semibold text-ink">
                   /link {pairCode}
                 </code>
-                <button
-                  type="button"
-                  onClick={() => navigator.clipboard?.writeText(`/link ${pairCode}`)}
-                  className="bh-btn"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(`/link ${pairCode}`);
+                    setCopiedPair(true);
+                    setTimeout(() => setCopiedPair(false), 1800);
+                  }}
                 >
-                  <Clipboard size={15} />
-                  <span>Salin</span>
-                </button>
+                  {copiedPair ? <Check /> : <Clipboard />}
+                  <span>{copiedPair ? "Tersalin" : "Salin"}</span>
+                </Button>
               </div>
-            </div>
+            </Well>
             <div className="grid grid-cols-2 gap-3">
-              <div className="bh-well flex items-center justify-between">
+              <Well className="flex items-center justify-between">
                 <span className="text-sm text-ink-2">WhatsApp</span>
-                <span className="bh-chip">Segera</span>
-              </div>
-              <div className="bh-well flex items-center justify-between">
+                <Badge variant="neutral">Segera</Badge>
+              </Well>
+              <Well className="flex items-center justify-between">
                 <span className="text-sm text-ink-2">LINE</span>
-                <span className="bh-chip">Segera</span>
-              </div>
+                <Badge variant="neutral">Segera</Badge>
+              </Well>
             </div>
-            <div className="flex justify-between gap-3">
-              <button type="button" onClick={() => setStep(1)} className="bh-btn">
+            <div className="flex justify-between gap-3 pt-1">
+              <Button variant="secondary" onClick={() => setStep(1)}>
                 Kembali
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="default"
                 onClick={() => {
                   setPairCode("BH-8K4M2P");
                   setStep(3);
                 }}
-                className="bh-btn bh-btn--primary"
               >
                 Lanjut
-              </button>
+              </Button>
             </div>
           </div>
         )}
 
         {step === 3 && (
           <form onSubmit={handleSaveGemini} className="space-y-4">
-            <h2 className="text-lg font-semibold text-ink">
+            <h2 className="text-base font-semibold text-ink">
               3. Kunci API Gemini (BYOK)
             </h2>
             <p className="text-sm text-ink-2">
-              Kunci dienkripsi di browser Anda. Kunci tidak pernah ditampilkan
-              kembali setelah disimpan.
+              Kunci dienkripsi di browser Anda. Kunci tidak pernah ditampilkan kembali setelah disimpan.
             </p>
             {error && (
-              <div role="alert" className="bh-chip bh-chip--danger">
+              <Alert variant="danger" role="alert">
                 {error}
-              </div>
+              </Alert>
             )}
             {secretState === "valid" ? (
-              <div className="bh-well flex items-center justify-between">
-                <code className="bh-mono text-sm text-ink">{maskedKey}</code>
-                <span className="bh-chip bh-chip--ok">Kunci valid. Siap dipakai.</span>
-              </div>
+              <Well className="flex items-center justify-between">
+                <code className="font-mono text-sm text-ink">{maskedKey}</code>
+                <Badge variant="ok">Kunci valid. Siap dipakai.</Badge>
+              </Well>
             ) : (
-              <input
+              <Input
                 type="password"
                 value={geminiKey}
                 onChange={(e) => setGeminiKey(e.target.value)}
                 placeholder="AIza..."
-                className="bh-input"
               />
             )}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button type="button" onClick={() => setStep(2)} className="bh-btn">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <Button variant="secondary" onClick={() => setStep(2)}>
                 Kembali
-              </button>
+              </Button>
               <div className="flex gap-2">
                 {secretState !== "valid" && (
-                  <button
+                  <Button
                     type="submit"
+                    variant="default"
                     disabled={secretState === "saving" || secretState === "validating"}
-                    className="bh-btn bh-btn--primary"
                   >
                     {secretState === "saving"
                       ? "Menyimpan…"
                       : secretState === "validating"
                         ? "Memvalidasi…"
                         : "Simpan dan Validasi"}
-                  </button>
+                  </Button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setStep(4)}
-                  className="bh-btn"
-                >
+                <Button variant="secondary" onClick={() => setStep(4)}>
                   {secretState === "valid" ? "Lanjut" : "Lewati"}
-                </button>
+                </Button>
               </div>
             </div>
           </form>
@@ -672,46 +693,41 @@ export function OnboardingWizard({
 
         {step === 4 && (
           <div className="space-y-4">
-            <h2 className="text-lg font-semibold text-ink">
+            <h2 className="text-base font-semibold text-ink">
               4. Hubungkan perangkat wearable
             </h2>
             <p className="text-sm text-ink-2">
-              Pilih perangkat untuk menyinkronkan tidur, langkah, dan berat
-              badan. Anda juga dapat mengaturnya nanti di tab Perangkat.
+              Pilih perangkat untuk menyinkronkan tidur, langkah, dan berat badan. Anda juga dapat mengaturnya nanti di tab Perangkat.
             </p>
-            <div className="space-y-2.5">
+            <div className="divide-y divide-rule rounded-well border border-rule bg-paper">
               {["Google Health / Fitbit", "Whoop", "Garmin (agregator)"].map(
                 (name) => (
                   <div
                     key={name}
-                    className="bh-well flex items-center justify-between"
+                    className="flex items-center justify-between px-3.5 py-3"
                   >
                     <div className="flex items-center gap-2.5 text-sm font-medium text-ink">
-                      <Smartphone size={16} color="var(--accent-main)" />
+                      <Smartphone size={16} className="text-accent" />
                       <span>{name}</span>
                     </div>
-                    <button type="button" onClick={onComplete} className="bh-btn">
+                    <Button variant="secondary" size="sm" onClick={onComplete}>
                       Hubungkan
-                    </button>
+                    </Button>
                   </div>
                 ),
               )}
             </div>
             <div className="flex justify-between pt-2">
-              <button type="button" onClick={() => setStep(3)} className="bh-btn">
+              <Button variant="secondary" onClick={() => setStep(3)}>
                 Kembali
-              </button>
-              <button
-                type="button"
-                onClick={onComplete}
-                className="bh-btn bh-btn--primary"
-              >
+              </Button>
+              <Button variant="default" onClick={onComplete}>
                 Selesai dan Buka Beranda
-              </button>
+              </Button>
             </div>
           </div>
         )}
-      </div>
+      </Surface>
     </main>
   );
 }

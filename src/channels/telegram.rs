@@ -1,14 +1,16 @@
+use std::time::Duration;
+
 use anyhow::{Result, anyhow};
 use chrono::Utc;
 use futures_util::StreamExt;
 use teloxide::{
     net::Download,
     prelude::*,
-    types::{CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message},
+    types::{CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, PhotoSize},
 };
 
 use crate::{
-    ai::{analyze_food, answer_health_question},
+    ai::{analyze_food_with_key, answer_health_question_with_key, load_user_ai_key},
     channels::NeutralButton,
     config::{AppState, MAX_PHOTO_BYTES, MAX_TEXT_BYTES, is_allowed},
     convex::{ConvexClient, push_user_today_summary},
@@ -20,7 +22,7 @@ use crate::{
     domain::{
         Channel, ChannelRef, StartLoginParse, UserId, first_command, format_estimate,
         is_confirmation, is_health_question, local_date_for_tz, onboarding_text,
-        parse_start_login_arg,
+        parse_start_login_arg, resolve_meal_local_date,
     },
     providers::google_health::{handle_connect_health, sync_google_health_for_user},
 };
@@ -337,7 +339,15 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
                 .await?;
                 return Ok(());
             }
-            let answer = answer_health_question(&state.db, &state.http, user_id, question).await?;
+            let user_key = load_user_ai_key(&state.db, state.master_key.as_ref(), user_id).await;
+            let answer = answer_health_question_with_key(
+                &state.db,
+                &state.http,
+                user_id,
+                question,
+                user_key.as_deref(),
+            )
+            .await?;
             reply(bot, message, &answer).await?;
             return Ok(());
         }
@@ -500,15 +510,23 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
     }
 
     if message.photo().is_none() && is_health_question(text) {
-        let answer = answer_health_question(&state.db, &state.http, user_id, text).await?;
+        let user_key = load_user_ai_key(&state.db, state.master_key.as_ref(), user_id).await;
+        let answer = answer_health_question_with_key(
+            &state.db,
+            &state.http,
+            user_id,
+            text,
+            user_key.as_deref(),
+        )
+        .await?;
         reply(bot, message, &answer).await?;
         return Ok(());
     }
 
     let _photo_permit = if message.photo().is_some() {
-        match state.photo_semaphore.try_acquire() {
-            Ok(permit) => Some(permit),
-            Err(_) => {
+        match tokio::time::timeout(Duration::from_secs(15), state.photo_semaphore.acquire()).await {
+            Ok(Ok(permit)) => Some(permit),
+            Ok(Err(_)) | Err(_) => {
                 reply(
                     bot,
                     message,
@@ -522,22 +540,32 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
         None
     };
 
-    reply(bot, message, "Sedang memperkirakan makanan dan nutrisinya…").await?;
+    let status_msg = bot
+        .send_message(message.chat.id, "Sedang memperkirakan makanan dan nutrisinya…")
+        .await
+        .ok();
     let photo = if let Some(media_photo) = message.photo() {
-        let Some(largest) = media_photo.last() else {
-            reply(bot, message, "Foto tidak terbaca. Coba kirim ulang.").await?;
-            return Ok(());
-        };
-        if largest.file.size as usize > MAX_PHOTO_BYTES {
-            reply(
+        let Some(selected) = select_optimal_photo(media_photo) else {
+            reply_or_edit(
                 bot,
                 message,
+                status_msg.as_ref(),
+                "Foto tidak terbaca. Coba kirim ulang.",
+            )
+            .await?;
+            return Ok(());
+        };
+        if selected.file.size as usize > MAX_PHOTO_BYTES {
+            reply_or_edit(
+                bot,
+                message,
+                status_msg.as_ref(),
                 "Ukuran foto maksimal MVP adalah 8 MiB. Coba kirim foto yang lebih kecil.",
             )
             .await?;
             return Ok(());
         }
-        Some(download_photo(bot, &largest.file.id).await?)
+        Some(download_photo(bot, &selected.file.id).await?)
     } else {
         None
     };
@@ -548,19 +576,32 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
         message.caption().unwrap_or("")
     };
     let memory_hints = food_memory_items(&state.db, user_id, 8).await?;
-    let estimate =
-        analyze_food(&state.http, description, photo.as_deref(), &memory_hints).await?;
+    let user_key = load_user_ai_key(&state.db, state.master_key.as_ref(), user_id).await;
+    let estimate = analyze_food_with_key(
+        &state.http,
+        description,
+        photo.as_deref(),
+        &memory_hints,
+        user_key.as_deref(),
+    )
+    .await?;
     if !estimate.is_food {
-        reply(bot, message, "Saya belum bisa mengenali makanan dari pesan itu. Kirim nama makanan atau foto yang lebih jelas.").await?;
+        reply_or_edit(
+            bot,
+            message,
+            status_msg.as_ref(),
+            "Saya belum bisa mengenali makanan dari pesan itu. Kirim nama makanan atau foto yang lebih jelas.",
+        )
+        .await?;
         return Ok(());
     }
 
     let now_utc = Utc::now();
     let now_ms = now_utc.timestamp_millis();
     let tz_name = user_timezone(&state.db, user_id).await?;
-    let local_date = local_date_for_tz(now_utc, &tz_name)
-        .format("%Y-%m-%d")
-        .to_string();
+    let today_date = local_date_for_tz(now_utc, &tz_name);
+    let meal_date = resolve_meal_local_date(description, now_utc, &tz_name);
+    let local_date = meal_date.format("%Y-%m-%d").to_string();
     cleanup_stale_pending(&state.db, user_id, now_ms).await?;
     let inserted = sqlx::query(
         "INSERT INTO meals (user_id, source_chat_id, source_message_id, name, portion, calories_kcal, \
@@ -596,7 +637,11 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
             callback_data: format!("meal:cancel:{meal_id}"),
         },
     ];
-    reply_with_buttons(bot, message, &format_estimate(&estimate), &buttons).await?;
+    let mut body = format_estimate(&estimate);
+    if meal_date != today_date {
+        body.push_str(&format!("\n\nCatatan tanggal: {local_date}"));
+    }
+    reply_or_edit_with_buttons(bot, message, status_msg.as_ref(), &body, &buttons).await?;
     Ok(())
 }
 
@@ -865,6 +910,69 @@ async fn download_photo(bot: &Bot, file_id: &teloxide::types::FileId) -> Result<
         return Err(anyhow!("empty photo received"));
     }
     Ok(bytes)
+}
+
+pub fn select_optimal_photo(photos: &[PhotoSize]) -> Option<&PhotoSize> {
+    photos
+        .iter()
+        .filter(|p| p.width.max(p.height) >= 800)
+        .min_by_key(|p| p.width.max(p.height))
+        .or_else(|| {
+            photos
+                .iter()
+                .filter(|p| p.width.max(p.height) >= 640)
+                .min_by_key(|p| p.width.max(p.height))
+        })
+        .or_else(|| photos.last())
+}
+
+async fn reply_or_edit(
+    bot: &Bot,
+    message: &Message,
+    status_msg: Option<&Message>,
+    text: &str,
+) -> Result<()> {
+    let clipped = text.chars().take(4000).collect::<String>();
+    if let Some(status) = status_msg {
+        if bot
+            .edit_message_text(status.chat.id, status.id, clipped.clone())
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    bot.send_message(message.chat.id, clipped).await?;
+    Ok(())
+}
+
+async fn reply_or_edit_with_buttons(
+    bot: &Bot,
+    message: &Message,
+    status_msg: Option<&Message>,
+    text: &str,
+    buttons: &[NeutralButton],
+) -> Result<()> {
+    let row: Vec<InlineKeyboardButton> = buttons
+        .iter()
+        .map(|b| InlineKeyboardButton::callback(b.label.clone(), b.callback_data.clone()))
+        .collect();
+    let keyboard = InlineKeyboardMarkup::new(vec![row]);
+    let clipped = text.chars().take(4000).collect::<String>();
+    if let Some(status) = status_msg {
+        if bot
+            .edit_message_text(status.chat.id, status.id, clipped.clone())
+            .reply_markup(keyboard.clone())
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    bot.send_message(message.chat.id, clipped)
+        .reply_markup(keyboard)
+        .await?;
+    Ok(())
 }
 
 async fn reply(bot: &Bot, message: &Message, text: &str) -> Result<()> {

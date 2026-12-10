@@ -100,6 +100,22 @@ pub fn jakarta_day_bounds(now_utc: chrono::DateTime<Utc>) -> Result<(NaiveDate, 
     day_bounds_for_tz(now_utc, "Asia/Jakarta")
 }
 
+pub fn resolve_meal_local_date(
+    description: &str,
+    now_utc: chrono::DateTime<Utc>,
+    tz_name: &str,
+) -> NaiveDate {
+    let today = local_date_for_tz(now_utc, tz_name);
+    let lower = description.to_lowercase();
+    if lower.contains("2 hari lalu") || lower.contains("dua hari lalu") {
+        today - chrono::Duration::days(2)
+    } else if lower.contains("kemarin") || lower.contains("semalam") {
+        today - chrono::Duration::days(1)
+    } else {
+        today
+    }
+}
+
 pub fn clamp(value: f64, min: f64, max: f64) -> f64 {
     value.max(min).min(max)
 }
@@ -127,7 +143,7 @@ pub fn onboarding_text(command: &str) -> &'static str {
             "Privasi BlancHealth: bot menyimpan Telegram user ID, nama tampilan, waktu persetujuan, dan catatan makanan yang kamu konfirmasi. Foto diproses untuk analisis dan tidak disimpan. Teks/foto dikirim ke Gemini; pesan juga diproses oleh Telegram. Bot chat bukan Secret Chat. Gunakan /delete_data kapan saja untuk menghapus profil dan catatan BlancHealth."
         }
         "/help" => {
-            "Perintah BlancHealth\n/today — ringkasan makanan hari ini\n/week — ringkasan makanan 7 hari terakhir\n/memory — daftar makanan yang sering dicatat\n/weight <kg> — catat berat badan (mis. /weight 68.5)\n/water <ml> — catat minum air (mis. /water 250)\n/connect_health [kode] — hubungkan Google Health / Fitbit\n/sync_health — sinkronkan data Google Health sekarang\n/disconnect_health — putuskan koneksi Google Health\n/ask <pertanyaan> — tanya kondisi nutrisi berdasarkan datamu\n/daily_report [on|off|0-23] — atur laporan harian otomatis (default 21:00 WIB)\n/cancel — batalkan perkiraan terakhir\n/privacy — ringkasan privasi data\n/delete_data — hapus catatan BlancHealth\n/whoami — tampilkan ID Telegram\n\nKirim foto atau teks makanan untuk estimasi nutrisi, atau kirim pertanyaan langsung (akhiri dengan ?)."
+            "Perintah BlancHealth\n/today — ringkasan makanan hari ini\n/week — ringkasan makanan 7 hari terakhir\n/memory — daftar makanan yang sering dicatat\n/weight <kg> — catat berat badan (mis. /weight 68.5)\n/water <ml> — catat minum air (mis. /water 250)\n/connect_health [kode] — hubungkan Google Health / Fitbit\n/sync_health — sinkronkan data Google Health sekarang\n/disconnect_health — putuskan koneksi Google Health\n/ask <pertanyaan> — tanya kondisi nutrisi berdasarkan datamu\n/daily_report [on|off|0-23] — atur laporan harian otomatis (default 21:00 WIB)\n/cancel — batalkan perkiraan terakhir\n/privacy — ringkasan privasi data\n/delete_data — hapus catatan BlancHealth\n/whoami — tampilkan ID Telegram\n\nKirim foto atau teks makanan untuk estimasi nutrisi (hemat kuota: cukup tulis teks singkat, mis. \"nasi uduk telur\"; lupa kirim foto: tambah keterangan \"kemarin\" atau \"tadi siang\"), atau kirim pertanyaan langsung (akhiri dengan ?)."
         }
         _ => {
             "Halo, saya BlancHealth. Saya mencatat makanan dari teks atau foto dan membuat ringkasan nutrisi harian. Ini alat wellness, bukan diagnosis medis.\n\nTekan tombol Setuju & Mulai di bawah jika kamu setuju data yang dijelaskan pada /privacy disimpan dan diproses."

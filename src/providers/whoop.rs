@@ -1,9 +1,16 @@
 use anyhow::{Result, anyhow};
 use chrono::Utc;
+use sqlx::SqlitePool;
 
 use crate::{
-    domain::local_date_for_tz,
-    providers::{BoxFuture, CanonicalRecord, FetchPage, Metric, WearableProvider},
+    config::whoop_oauth_config,
+    crypto::MasterKey,
+    db::{load_oauth_tokens_with_fallback, user_timezone},
+    domain::{UserId, local_date_for_tz},
+    providers::{
+        BoxFuture, CanonicalRecord, FetchPage, Metric, WearableProvider, record_sync_success,
+        upsert_records,
+    },
 };
 
 #[allow(dead_code)]
@@ -118,4 +125,112 @@ pub fn parse_whoop_sleep(
         }
     }
     out
+}
+
+pub async fn sync_whoop_for_user(
+    db: &SqlitePool,
+    http: &reqwest::Client,
+    master_key: Option<&MasterKey>,
+    user_id: UserId,
+) -> Result<usize> {
+    let Some(tokens) = load_oauth_tokens_with_fallback(db, user_id, "whoop", |ct, nonce, aad| {
+        let key = master_key
+            .ok_or_else(|| anyhow!("master key diperlukan untuk mendekripsi token OAuth"))?;
+        key.decrypt(ct, nonce, aad)
+    })
+    .await?
+    else {
+        return Err(anyhow!("Akun Whoop belum terhubung."));
+    };
+
+    let mut access_token = tokens.access_token;
+    let refresh_token = tokens.refresh_token;
+    let expires_at = tokens.expires_at;
+
+    let now_ms = Utc::now().timestamp_millis();
+    if expires_at <= now_ms + 60_000
+        && !refresh_token.is_empty()
+        && let Some((client_id, client_secret, _)) = whoop_oauth_config()
+    {
+        let mut form = reqwest::Url::parse("http://localhost")?;
+        form.query_pairs_mut()
+            .append_pair("client_id", &client_id)
+            .append_pair("client_secret", &client_secret)
+            .append_pair("refresh_token", &refresh_token)
+            .append_pair("grant_type", "refresh_token");
+        let resp = http
+            .post("https://api.prod.whoop.com/oauth/oauth2/token")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(form.query().unwrap_or_default().to_owned())
+            .send()
+            .await?;
+        if resp.status().is_success() {
+            let val: serde_json::Value = resp.json().await?;
+            if let Some(new_acc) = val.get("access_token").and_then(|v| v.as_str()) {
+                let new_ref = val
+                    .get("refresh_token")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&refresh_token);
+                let exp_in = val.get("expires_in").and_then(|v| v.as_i64()).unwrap_or(3600);
+                let new_exp = Utc::now().timestamp_millis() + exp_in * 1000;
+                if let Some(key) = master_key {
+                    let (ct_acc, nonce_acc) =
+                        key.encrypt(new_acc, &format!("{}:whoop:access_token", user_id.0))?;
+                    let (ct_ref, nonce_ref) =
+                        key.encrypt(new_ref, &format!("{}:whoop:refresh_token", user_id.0))?;
+                    sqlx::query(
+                        "UPDATE oauth_connections
+                         SET access_token_enc = ?, refresh_token_enc = ?, nonce_access = ?, nonce_refresh = ?,
+                             key_version = ?, legacy_access_token = NULL, legacy_refresh_token = NULL,
+                             expires_at = ?, status = 'active'
+                         WHERE user_id = ? AND provider = 'whoop'",
+                    )
+                    .bind(ct_acc)
+                    .bind(ct_ref)
+                    .bind(nonce_acc)
+                    .bind(nonce_ref)
+                    .bind(key.version)
+                    .bind(new_exp)
+                    .bind(user_id)
+                    .execute(db)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE oauth_connections
+                         SET legacy_access_token = ?, legacy_refresh_token = ?, expires_at = ?, status = 'active'
+                         WHERE user_id = ? AND provider = 'whoop'",
+                    )
+                    .bind(new_acc)
+                    .bind(new_ref)
+                    .bind(new_exp)
+                    .bind(user_id)
+                    .execute(db)
+                    .await?;
+                }
+                access_token = new_acc.to_owned();
+            }
+        }
+    }
+
+    let tz_name = user_timezone(db, user_id).await?;
+    let provider = WhoopProvider { http };
+    let mut total = 0usize;
+    for metric in [Metric::Sleep, Metric::Weight] {
+        let page = provider
+            .fetch_since(&access_token, metric, None, &tz_name)
+            .await?;
+        let count = page.records.len();
+        upsert_records(db, user_id, "whoop", &tz_name, &page.records, now_ms).await?;
+        record_sync_success(
+            db,
+            user_id,
+            "whoop",
+            metric,
+            page.next_cursor.as_deref(),
+            now_ms,
+        )
+        .await?;
+        total += count;
+    }
+    Ok(total)
 }

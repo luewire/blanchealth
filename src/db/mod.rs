@@ -472,7 +472,12 @@ pub async fn build_health_context(
                 .single()
                 .map(|dt| dt.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string())
                 .unwrap_or_else(|| "-".to_owned());
-            format!("{} jam {} menit (bangun: {end_str})", mins / 60, mins % 60)
+            format!(
+                "{} jam {} menit [Status: {}] (bangun: {end_str})",
+                mins / 60,
+                mins % 60,
+                sleep_quality_assessment(mins).0
+            )
         })
         .unwrap_or_else(|| "Belum ada data tidur tersinkron.".to_owned());
     let today_date = local_date_for_tz(now_utc, &tz_name).format("%Y-%m-%d").to_string();
@@ -783,7 +788,14 @@ pub async fn evaluate_morning_coach(
     }
 
     let sleep_line = sleep_today_mins
-        .map(|mins| format!("Tidur semalam: {} jam {} menit.", mins / 60, mins % 60))
+        .map(|mins| {
+            let (label, _) = sleep_quality_assessment(mins);
+            format!(
+                "Tidur semalam: {} jam {} menit ({label}).",
+                mins / 60,
+                mins % 60
+            )
+        })
         .unwrap_or_else(|| "Data tidur/wearable: belum tersinkron.".to_owned());
     let nutrition_line = if y_count > 0 {
         format!(
@@ -826,17 +838,44 @@ pub async fn evaluate_morning_coach(
     } else {
         "fallback 07:00 WIB"
     };
+    let sleep_focus = sleep_today_mins
+        .map(|mins| sleep_quality_assessment(mins).1)
+        .unwrap_or("catat makanan dan minum air (/water) agar ringkasan harian akurat.");
     let message = format!(
         "Morning Coach ({date_str} · {mode_label})\n\n\
          • {sleep_line}\n\
          • {nutrition_line}\n\
          • {weight_line}{target_line}\n\n\
-         Fokus hari ini: catat makanan dan minum air (/water) agar ringkasan harian akurat. Tanya kapan saja lewat /ask."
+         Fokus hari ini: {sleep_focus} Tanya kapan saja lewat /ask."
     );
     Ok(DailyReportDecision::Send {
         idempotency_key,
         message,
     })
+}
+
+pub fn sleep_quality_assessment(mins: i64) -> (&'static str, &'static str) {
+    if mins < 360 {
+        (
+            "Kurang",
+            "tidur singkat — utamakan asupan protein, kurangi gula tambahan, dan istirahat lebih awal malam ini.",
+        )
+    } else if mins < 420 {
+        (
+            "Cukup",
+            "durasi cukup — jaga hidrasi dan usahakan tambah 30–60 menit tidur malam ini.",
+        )
+    } else if mins <= 540 {
+        (
+            "Baik",
+            "pemulihan optimal — kesiapan energi baik untuk aktivitas Moderate/Vigorous.",
+        )
+    } else {
+        (
+            "Berlebih",
+            "tidur cukup panjang — jaga ritme aktivitas ringan di siang hari.",
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

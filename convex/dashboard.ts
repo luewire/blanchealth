@@ -479,3 +479,119 @@ export const recordOAuthCallbackCode = mutation({
     return { ok: true, provider: session.provider };
   },
 });
+
+export const importWearableSummaries = mutation({
+  args: {
+    externalAuthId: v.string(),
+    provider: v.union(v.literal("garmin_agg"), v.literal("whoop")),
+    rows: v.array(
+      v.object({
+        localDate: v.string(),
+        steps: v.optional(v.number()),
+        sleepMinutes: v.optional(v.number()),
+        weightKg: v.optional(v.number()),
+        activeZoneMinutes: v.optional(v.number()),
+        activityCaloriesKcal: v.optional(v.number()),
+      }),
+    ),
+  },
+  handler: async (ctx, { externalAuthId, provider, rows }) => {
+    const user = await requireUser(ctx, externalAuthId);
+    const now = Date.now();
+    const recent = rows
+      .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.localDate))
+      .sort((a, b) => a.localDate.localeCompare(b.localDate))
+      .slice(-60);
+
+    for (const row of recent) {
+      const existing = await ctx.db
+        .query("dailySummaries")
+        .withIndex("by_user_date", (q) =>
+          q.eq("userId", user._id).eq("localDate", row.localDate),
+        )
+        .unique();
+
+      const patch: Record<string, unknown> = { computedAt: now };
+      if (typeof row.steps === "number") {
+        patch.steps = Math.round(row.steps);
+        patch.stepsSource = provider;
+      }
+      if (typeof row.sleepMinutes === "number") {
+        patch.sleepMinutes = Math.round(row.sleepMinutes);
+        patch.sleepSource = provider;
+      }
+      if (typeof row.weightKg === "number") {
+        patch.weightKg = Number(row.weightKg.toFixed(2));
+        patch.weightSource = provider;
+      }
+      if (typeof row.activeZoneMinutes === "number") {
+        patch.activeZoneMinutes = Math.round(row.activeZoneMinutes);
+      }
+      if (typeof row.activityCaloriesKcal === "number") {
+        patch.activityCaloriesKcal = Math.round(row.activityCaloriesKcal);
+      }
+
+      if (existing) {
+        await ctx.db.patch(existing._id, patch);
+      } else {
+        await ctx.db.insert("dailySummaries", {
+          userId: user._id,
+          localUserId: user.localUserId ?? 0,
+          localDate: row.localDate,
+          caloriesKcal: 0,
+          proteinGrams: 0,
+          carbsGrams: 0,
+          fatGrams: 0,
+          waterMl: 0,
+          steps: typeof row.steps === "number" ? Math.round(row.steps) : undefined,
+          sleepMinutes:
+            typeof row.sleepMinutes === "number"
+              ? Math.round(row.sleepMinutes)
+              : undefined,
+          weightKg:
+            typeof row.weightKg === "number"
+              ? Number(row.weightKg.toFixed(2))
+              : undefined,
+          activeZoneMinutes:
+            typeof row.activeZoneMinutes === "number"
+              ? Math.round(row.activeZoneMinutes)
+              : undefined,
+          activityCaloriesKcal:
+            typeof row.activityCaloriesKcal === "number"
+              ? Math.round(row.activityCaloriesKcal)
+              : undefined,
+          stepsSource: typeof row.steps === "number" ? provider : undefined,
+          sleepSource: typeof row.sleepMinutes === "number" ? provider : undefined,
+          weightSource: typeof row.weightKg === "number" ? provider : undefined,
+          computedAt: now,
+        });
+      }
+    }
+
+    const conn = await ctx.db
+      .query("connections")
+      .withIndex("by_user_provider", (q) =>
+        q.eq("userId", user._id).eq("provider", provider),
+      )
+      .unique();
+    if (conn) {
+      await ctx.db.patch(conn._id, {
+        state: "connected",
+        lastSyncAt: now,
+        lastError: undefined,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert("connections", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        provider,
+        state: "connected",
+        lastSyncAt: now,
+        updatedAt: now,
+      });
+    }
+
+    return { ok: true, importedCount: recent.length };
+  },
+});

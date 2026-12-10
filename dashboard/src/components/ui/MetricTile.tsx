@@ -17,7 +17,7 @@ export function MetricTile({
 }) {
   return (
     <div
-      className={`bh-card flex items-center justify-between gap-3 ${className}`}
+      className={`bh-well flex items-center justify-between gap-3 ${className}`}
     >
       <div className="min-w-0">
         <div className="text-sm text-muted">{label}</div>

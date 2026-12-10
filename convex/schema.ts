@@ -16,7 +16,8 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_external_auth", ["externalAuthId"])
-    .index("by_local_user", ["localUserId"]),
+    .index("by_local_user", ["localUserId"])
+    .index("by_created", ["createdAt"]),
 
   invites: defineTable({
     code: v.string(),
@@ -32,7 +33,9 @@ export default defineSchema({
     ),
     acceptedByUserId: v.optional(v.id("users")),
     createdAt: v.number(),
-  }).index("by_code", ["code"]),
+  })
+    .index("by_code", ["code"])
+    .index("by_status", ["status", "createdAt"]),
 
   channelIdentities: defineTable({
     userId: v.id("users"),
@@ -133,7 +136,9 @@ export default defineSchema({
     lastSyncAt: v.optional(v.number()),
     lastError: v.optional(v.string()),
     updatedAt: v.number(),
-  }).index("by_user_provider", ["userId", "provider"]),
+  })
+    .index("by_user_provider", ["userId", "provider"])
+    .index("by_state", ["state", "updatedAt"]),
 
   pkcePool: defineTable({
     challenge: v.string(),
@@ -173,6 +178,8 @@ export default defineSchema({
       v.literal("validate_secret"),
       v.literal("delete_user_data"),
       v.literal("refresh_config"),
+      v.literal("log_water"),
+      v.literal("log_weight"),
     ),
     payloadJson: v.string(),
     idempotencyKey: v.string(),
@@ -260,7 +267,17 @@ export default defineSchema({
     computedAt: v.number(),
   })
     .index("by_user_date", ["userId", "localDate"])
-    .index("by_local_user_date", ["localUserId", "localDate"]),
+    .index("by_local_user_date", ["localUserId", "localDate"])
+    .index("by_local_date", ["localDate"]),
+
+  adminSessions: defineTable({
+    tokenHash: v.string(),
+    userId: v.id("users"),
+    expiresAt: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_token_hash", ["tokenHash"])
+    .index("by_user", ["userId"]),
 
   workerHeartbeats: defineTable({
     workerId: v.string(),

@@ -2,12 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import NumberFlow from "@number-flow/react";
 import {
   Activity,
   ArrowDown,
   ArrowUp,
   Bell,
+  Calendar,
+  Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clipboard,
   Download,
   Home,
@@ -16,10 +21,10 @@ import {
   MessageSquare,
   Moon,
   RefreshCw,
-  ShieldCheck,
   Sun,
   Target,
   Trash2,
+  Upload,
   Watch,
 } from "lucide-react";
 import { anyApi } from "convex/server";
@@ -29,28 +34,41 @@ import {
   getRealtimeConvexClient,
 } from "@/lib/convexClient";
 import { maskSecret, sealSecretForVps } from "@/lib/crypto";
+import { parseWearableExportFile } from "@/lib/wearableImport";
+import { fmtDuration, fmtID } from "@/lib/utils";
+import { THEME_STORAGE_KEY } from "@/app/fonts";
 import { LoginScreen, OnboardingWizard } from "@/components/AuthOnboarding";
 import {
   CalorieBarChart,
   DotMatrixTrend,
+  MeterBar,
   ProgressRing,
   Sparkline,
-  StripedProgressBar,
 } from "@/components/DataViz";
-import { BentoCard } from "@/components/ui/BentoCard";
-import { MetricTile } from "@/components/ui/MetricTile";
-import { SegmentedActions } from "@/components/ui/SegmentedTabs";
+import { Alert, Surface, Well } from "@/components/ui/surface";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input, Label, NativeSelect } from "@/components/ui/input";
+import { Slider, Switch } from "@/components/ui/controls";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Sidebar, SidebarBody, useSidebar } from "@/components/ui/sidebar";
+import { AnimatePresence, motion } from "motion/react";
 
 type TabKey = "beranda" | "perangkat" | "kanal" | "target" | "akun";
 
 const STORAGE_KEY = "blanchealth_auth_id";
-const THEME_KEY = "blanchealth_theme_v2";
 const ONBOARDED_KEY = "blanchealth_onboarded";
 
 const DEMO_MEALS = [
-  { name: "Nasi goreng ayam", portion: "1 piring", kcal: 520, protein: 24, carbs: 62, fat: 18 },
-  { name: "Soto ayam", portion: "1 mangkuk", kcal: 310, protein: 22, carbs: 28, fat: 11 },
-  { name: "Es teh manis", portion: "1 gelas", kcal: 90, protein: 0, carbs: 22, fat: 0 },
+  { time: "07:30", name: "Nasi goreng ayam", portion: "1 piring", kcal: 520, protein: 24, carbs: 62, fat: 18 },
+  { time: "12:40", name: "Soto ayam", portion: "1 mangkuk", kcal: 310, protein: 22, carbs: 28, fat: 11 },
+  { time: "16:15", name: "Es teh manis", portion: "1 gelas", kcal: 90, protein: 0, carbs: 22, fat: 0 },
 ];
 
 const DEMO_STATE: DashboardState = {
@@ -101,7 +119,25 @@ const DEMO_STATE: DashboardState = {
     { localDate: "2026-12-03", caloriesKcal: 1920, proteinGrams: 88, carbsGrams: 215, fatGrams: 60, waterMl: 2000, sleepMinutes: 430, steps: 7900, weightKg: 68.5 },
     { localDate: "2026-12-04", caloriesKcal: 2140, proteinGrams: 96, carbsGrams: 240, fatGrams: 68, waterMl: 1900, sleepMinutes: 410, steps: 9100, weightKg: 68.5 },
     { localDate: "2026-12-05", caloriesKcal: 1880, proteinGrams: 85, carbsGrams: 205, fatGrams: 59, waterMl: 2200, sleepMinutes: 450, steps: 8340, weightKg: 68.4 },
-    { localDate: "2026-12-06", caloriesKcal: 920, proteinGrams: 46, carbsGrams: 112, fatGrams: 29, waterMl: 1250, sleepMinutes: 408, steps: 7420, weightKg: 68.4, lightMinutes: 42, moderateMinutes: 24, vigorousMinutes: 8, activeZoneMinutes: 40, activityCaloriesKcal: 260, exercisesSummary: JSON.stringify([{ title: "Jalan Cepat", duration_minutes: 32, calories_kcal: 165, intensity: "Moderate" }]) },
+    {
+      localDate: "2026-12-06",
+      caloriesKcal: 920,
+      proteinGrams: 46,
+      carbsGrams: 112,
+      fatGrams: 29,
+      waterMl: 1250,
+      sleepMinutes: 408,
+      steps: 7420,
+      weightKg: 68.4,
+      lightMinutes: 42,
+      moderateMinutes: 24,
+      vigorousMinutes: 8,
+      activeZoneMinutes: 40,
+      activityCaloriesKcal: 260,
+      exercisesSummary: JSON.stringify([
+        { title: "Jalan Cepat", duration_minutes: 32, calories_kcal: 165, intensity: "Moderate" },
+      ]),
+    },
   ],
   workerHeartbeat: {
     workerId: "vps-1",
@@ -112,12 +148,55 @@ const DEMO_STATE: DashboardState = {
   },
 };
 
-function workerBadge(lastSeenAt?: number) {
-  if (!lastSeenAt) return { label: "Offline", cls: "bh-chip bh-chip--danger" };
+function workerBadge(lastSeenAt?: number): {
+  label: string;
+  variant: "ok" | "warn" | "danger";
+} {
+  if (!lastSeenAt) return { label: "Offline", variant: "danger" };
   const age = (Date.now() - lastSeenAt) / 1000;
-  if (age < 90) return { label: "Online", cls: "bh-chip bh-chip--ok" };
-  if (age < 300) return { label: "Terlambat", cls: "bh-chip bh-chip--warn" };
-  return { label: "Offline", cls: "bh-chip bh-chip--danger" };
+  if (age < 90) return { label: "Online", variant: "ok" };
+  if (age < 300) return { label: "Terlambat", variant: "warn" };
+  return { label: "Offline", variant: "danger" };
+}
+
+function sleepQualityBadge(minutes?: number): {
+  label: string;
+  variant: "ok" | "warn" | "danger" | "neutral";
+  note: string;
+} {
+  if (!minutes || minutes <= 0) {
+    return {
+      label: "Belum ada",
+      variant: "neutral",
+      note: "Belum ada data tidur tersinkron.",
+    };
+  }
+  if (minutes < 360) {
+    return {
+      label: "Perlu istirahat",
+      variant: "warn",
+      note: "Tidur singkat (< 6 jam) — utamakan protein, kurangi gula, dan istirahat lebih awal malam ini.",
+    };
+  }
+  if (minutes < 420) {
+    return {
+      label: "Cukup",
+      variant: "warn",
+      note: "Durasi cukup (6–7 jam) — jaga hidrasi dan tambah 30–60 menit tidur malam ini.",
+    };
+  }
+  if (minutes <= 540) {
+    return {
+      label: "Baik",
+      variant: "ok",
+      note: "Pemulihan optimal (7–9 jam) — kesiapan energi baik untuk latihan Moderate/Vigorous.",
+    };
+  }
+  return {
+    label: "Berlebih",
+    variant: "warn",
+    note: "Durasi panjang (> 9 jam) — jaga ritme aktivitas ringan di siang hari.",
+  };
 }
 
 const TIMEZONES = [
@@ -130,6 +209,212 @@ const TIMEZONES = [
   "America/New_York",
 ];
 
+function BrandMark() {
+  return (
+    <svg
+      width={20}
+      height={20}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className="text-accent shrink-0"
+    >
+      <path d="M2.5 21.5V12a9.5 9.5 0 0 1 19 0v9.5h-6V12a3.5 3.5 0 0 0-7 0v9.5z" />
+    </svg>
+  );
+}
+
+function DashboardSidebarContent({
+  navItems,
+  tab,
+  switchTab,
+  badge,
+  theme,
+  toggleTheme,
+  confirmLogout,
+  setConfirmLogout,
+  onLogout,
+}: {
+  navItems: { key: TabKey; label: string; icon: React.ReactNode }[];
+  tab: TabKey;
+  switchTab: (next: TabKey) => void;
+  badge: { variant: "ok" | "warn" | "danger" | "neutral"; label: string };
+  theme: "light" | "dark";
+  toggleTheme: () => void;
+  confirmLogout: boolean;
+  setConfirmLogout: (v: boolean) => void;
+  onLogout: () => void;
+}) {
+  const { open, animate, setOpen } = useSidebar();
+  const showLabel = !animate || open;
+
+  return (
+    <div className="flex flex-1 flex-col justify-between gap-6 overflow-y-auto overflow-x-hidden">
+      <div className="flex flex-col gap-6">
+        <Link
+          href="/?landing=1"
+          className="flex items-center gap-2.5 px-2 py-1 font-semibold text-ink no-underline tracking-tight whitespace-nowrap"
+        >
+          <BrandMark />
+          <motion.span
+            animate={{
+              display: showLabel ? "inline-block" : "none",
+              opacity: showLabel ? 1 : 0,
+            }}
+            transition={{ duration: 0.15 }}
+            className="text-[15px] font-semibold"
+          >
+            BlancHealth
+          </motion.span>
+        </Link>
+
+        <nav aria-label="Menu utama" className="flex flex-col gap-1">
+          {navItems.map((item) => {
+            const active = tab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => {
+                  switchTab(item.key);
+                  setOpen(false);
+                }}
+                className={`flex min-h-10 w-full cursor-pointer items-center gap-3 rounded-[var(--r-sm)] px-2.5 text-sm font-medium whitespace-nowrap transition-colors ${
+                  active
+                    ? "bg-accent-soft text-ink"
+                    : "text-ink-2 hover:bg-paper-3 hover:text-ink"
+                }`}
+              >
+                <span className={`shrink-0 ${active ? "text-accent" : "text-muted"}`}>
+                  {item.icon}
+                </span>
+                <motion.span
+                  animate={{
+                    display: showLabel ? "inline-block" : "none",
+                    opacity: showLabel ? 1 : 0,
+                  }}
+                  transition={{ duration: 0.15 }}
+                >
+                  {item.label}
+                </motion.span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="flex flex-col gap-1 border-t border-rule pt-3 pb-14">
+        <div
+          className="flex min-h-9 items-center gap-3 px-2.5 text-xs font-medium text-muted whitespace-nowrap"
+          title={`Worker: ${badge.label}`}
+        >
+          <span className="inline-flex size-4 shrink-0 items-center justify-center">
+            <span
+              className={`size-2 rounded-full ${
+                badge.variant === "ok"
+                  ? "bg-success"
+                  : badge.variant === "warn"
+                    ? "bg-accent"
+                    : "bg-error"
+              }`}
+              aria-hidden="true"
+            />
+          </span>
+          <motion.span
+            animate={{
+              display: showLabel ? "inline-block" : "none",
+              opacity: showLabel ? 1 : 0,
+            }}
+            transition={{ duration: 0.15 }}
+          >
+            Worker: {badge.label}
+          </motion.span>
+        </div>
+
+        <Link
+          href="/?landing=1"
+          className="flex min-h-10 w-full items-center gap-3 rounded-[var(--r-sm)] px-2.5 text-sm font-medium text-ink-2 no-underline whitespace-nowrap transition-colors hover:bg-paper-3 hover:text-ink"
+        >
+          <Home className="size-4 shrink-0 text-muted" strokeWidth={1.6} />
+          <motion.span
+            animate={{
+              display: showLabel ? "inline-block" : "none",
+              opacity: showLabel ? 1 : 0,
+            }}
+            transition={{ duration: 0.15 }}
+          >
+            Beranda Situs
+          </motion.span>
+        </Link>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={theme === "light" ? "Aktifkan mode gelap" : "Aktifkan mode terang"}
+          className="flex min-h-10 w-full cursor-pointer items-center gap-3 rounded-[var(--r-sm)] px-2.5 text-sm font-medium text-ink-2 whitespace-nowrap transition-colors hover:bg-paper-3 hover:text-ink"
+        >
+          {theme === "light" ? (
+            <Moon className="size-4 shrink-0 text-muted" strokeWidth={1.6} />
+          ) : (
+            <Sun className="size-4 shrink-0 text-muted" strokeWidth={1.6} />
+          )}
+          <motion.span
+            animate={{
+              display: showLabel ? "inline-block" : "none",
+              opacity: showLabel ? 1 : 0,
+            }}
+            transition={{ duration: 0.15 }}
+          >
+            {theme === "light" ? "Mode Gelap" : "Mode Terang"}
+          </motion.span>
+        </button>
+
+        {confirmLogout && showLabel ? (
+          <div className="flex items-center gap-1.5 pt-1">
+            <Button
+              variant="destructive-solid"
+              size="sm"
+              className="flex-1"
+              onClick={onLogout}
+            >
+              Ya, Keluar
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setConfirmLogout(false)}
+            >
+              Batal
+            </Button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(true);
+              setConfirmLogout(true);
+            }}
+            aria-label="Keluar"
+            className="flex min-h-10 w-full cursor-pointer items-center gap-3 rounded-[var(--r-sm)] px-2.5 text-sm font-medium text-ink-2 whitespace-nowrap transition-colors hover:bg-error-soft/60 hover:text-error"
+          >
+            <LogOut className="size-4 shrink-0" strokeWidth={1.6} />
+            <motion.span
+              animate={{
+                display: showLabel ? "inline-block" : "none",
+                opacity: showLabel ? 1 : 0,
+              }}
+              transition={{ duration: 0.15 }}
+            >
+              Keluar
+            </motion.span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function DashboardClient() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [authReady, setAuthReady] = useState(false);
@@ -137,6 +422,18 @@ export default function DashboardClient() {
   const [demoMode, setDemoMode] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [tab, setTab] = useState<TabKey>("beranda");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [coachSlide, setCoachSlide] = useState(0);
+  const [coachPaused, setCoachPaused] = useState(false);
+  const [ribbonIdx, setRibbonIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (tab !== "beranda" || coachPaused) return;
+    const timer = window.setInterval(() => {
+      setCoachSlide((prev) => (prev + 1) % 3);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [tab, coachPaused]);
 
   const [state, setState] = useState<DashboardState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -165,20 +462,28 @@ export default function DashboardClient() {
   const [editingSecret, setEditingSecret] = useState(false);
   const [secretBusy, setSecretBusy] = useState(false);
 
-  // Pairing & delete confirmation
+  // Pairing, copy feedback & delete confirmation
   const [pairCode, setPairCode] = useState<string | null>(null);
+  const [copiedPair, setCopiedPair] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [confirmDeleteText, setConfirmDeleteText] = useState("");
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [quickWeight, setQuickWeight] = useState("");
+  const [selectedDate, setSelectedDate] = useState<string>("");
+  const [importingProvider, setImportingProvider] = useState<string | null>(null);
 
   useEffect(() => {
-    const savedTheme = window.localStorage.getItem(THEME_KEY) as "light" | "dark" | null;
+    const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY) as "light" | "dark" | null;
     if (savedTheme === "dark" || savedTheme === "light") {
       setTheme(savedTheme);
       document.documentElement.setAttribute("data-theme", savedTheme);
     } else {
-      document.documentElement.setAttribute("data-theme", "light");
+      const attr = document.documentElement.getAttribute("data-theme");
+      if (attr === "light" || attr === "dark") {
+        setTheme(attr);
+      } else {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
     }
     const params = new URLSearchParams(window.location.search);
     const savedAuth = window.localStorage.getItem(STORAGE_KEY);
@@ -230,12 +535,13 @@ export default function DashboardClient() {
   function toggleTheme() {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
-    window.localStorage.setItem(THEME_KEY, next);
+    window.localStorage.setItem(THEME_STORAGE_KEY, next);
     document.documentElement.setAttribute("data-theme", next);
   }
 
   function switchTab(next: TabKey) {
     setTab(next);
+    setConfirmLogout(false);
     const url = new URL(window.location.href);
     url.searchParams.set("tab", next);
     window.history.replaceState({}, "", url.toString());
@@ -420,6 +726,87 @@ export default function DashboardClient() {
     }
   }
 
+  async function handleImportWearableFile(
+    providerId: "garmin_agg" | "whoop",
+    file: File,
+  ) {
+    setError(null);
+    setNotice(null);
+    setImportingProvider(providerId);
+    try {
+      const rows = await parseWearableExportFile(file, providerId);
+      if (rows.length === 0) {
+        setError(
+          `Tidak ada baris tanggal/metrik yang terbaca dari file ${file.name}. Pastikan memakai file export CSV atau ZIP dari ${providerId === "whoop" ? "Whoop" : "Garmin Connect"}.`,
+        );
+        return;
+      }
+
+      if (demoMode) {
+        setState((prev) => {
+          if (!prev) return prev;
+          const byDate = new Map(prev.summaries.map((s) => [s.localDate, { ...s }]));
+          for (const r of rows.slice(-14)) {
+            const cur = byDate.get(r.localDate) ?? {
+              localDate: r.localDate,
+              caloriesKcal: 0,
+              proteinGrams: 0,
+              carbsGrams: 0,
+              fatGrams: 0,
+              waterMl: 0,
+            };
+            byDate.set(r.localDate, {
+              ...cur,
+              steps: r.steps ?? cur.steps,
+              sleepMinutes: r.sleepMinutes ?? cur.sleepMinutes,
+              weightKg: r.weightKg ?? cur.weightKg,
+              activeZoneMinutes: r.activeZoneMinutes ?? cur.activeZoneMinutes,
+              activityCaloriesKcal: r.activityCaloriesKcal ?? cur.activityCaloriesKcal,
+              stepsSource: r.steps !== undefined ? providerId : cur.stepsSource,
+              sleepSource: r.sleepMinutes !== undefined ? providerId : cur.sleepSource,
+              weightSource: r.weightKg !== undefined ? providerId : cur.weightSource,
+            });
+          }
+          const nextSummaries = Array.from(byDate.values())
+            .sort((a, b) => a.localDate.localeCompare(b.localDate))
+            .slice(-14);
+          const nextConnections = prev.connections.some((c) => c.provider === providerId)
+            ? prev.connections.map((c) =>
+                c.provider === providerId
+                  ? { ...c, state: "connected" as const, lastSyncAt: Date.now(), lastError: undefined }
+                  : c,
+              )
+            : [
+                ...prev.connections,
+                { _id: `demo-${providerId}`, provider: providerId, state: "connected" as const, lastSyncAt: Date.now() },
+              ];
+          return { ...prev, summaries: nextSummaries, connections: nextConnections };
+        });
+        setNotice(
+          `Berhasil mengimpor ${rows.length} hari data ${providerId === "whoop" ? "Whoop" : "Garmin"} (pratinjau demo).`,
+        );
+        return;
+      }
+
+      const client = getConvexClient();
+      const res = (await client.mutation(anyApi.dashboard.importWearableSummaries, {
+        externalAuthId: authId,
+        provider: providerId,
+        rows,
+      })) as { ok: boolean; importedCount: number };
+      setNotice(
+        `Berhasil menggabungkan ${res.importedCount} hari data ${providerId === "whoop" ? "Whoop" : "Garmin"} ke ringkasan harian.`,
+      );
+      await refreshState(authId, false);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Gagal mengimpor file export wearable.",
+      );
+    } finally {
+      setImportingProvider(null);
+    }
+  }
+
   async function handleConnectProvider(providerId: string) {
     setError(null);
     setNotice(null);
@@ -510,6 +897,33 @@ export default function DashboardClient() {
     setError(null);
     setNotice(null);
     if (demoMode) {
+      if (type === "log_water" && typeof payload.ml === "number") {
+        const addMl = payload.ml;
+        setState((prev) => {
+          if (!prev || prev.summaries.length === 0) return prev;
+          const nextSummaries = [...prev.summaries];
+          const last = nextSummaries[nextSummaries.length - 1];
+          nextSummaries[nextSummaries.length - 1] = {
+            ...last,
+            waterMl: last.waterMl + addMl,
+          };
+          return { ...prev, summaries: nextSummaries };
+        });
+        setNotice(`+${addMl} ml air dicatat (pratinjau demo).`);
+        return;
+      }
+      if (type === "log_weight" && typeof payload.kg === "number") {
+        const kg = payload.kg;
+        setState((prev) => {
+          if (!prev || prev.summaries.length === 0) return prev;
+          const nextSummaries = [...prev.summaries];
+          const last = nextSummaries[nextSummaries.length - 1];
+          nextSummaries[nextSummaries.length - 1] = { ...last, weightKg: kg };
+          return { ...prev, summaries: nextSummaries };
+        });
+        setNotice(`Berat ${kg.toFixed(1).replace(".", ",")} kg dicatat (pratinjau demo).`);
+        return;
+      }
       setNotice(`Aksi ${type} disimulasikan pada mode demo.`);
       return;
     }
@@ -546,16 +960,33 @@ export default function DashboardClient() {
     return list[list.length - 1] ?? null;
   }, [state]);
 
+  const activeIndex = useMemo(() => {
+    const list = state?.summaries ?? [];
+    if (list.length === 0) return -1;
+    if (!selectedDate) return list.length - 1;
+    const idx = list.findIndex((s) => s.localDate === selectedDate);
+    return idx >= 0 ? idx : list.length - 1;
+  }, [state, selectedDate]);
+
+  const activeSummary = useMemo(() => {
+    const list = state?.summaries ?? [];
+    if (activeIndex < 0) return null;
+    return list[activeIndex] ?? null;
+  }, [state, activeIndex]);
+
+  const isViewingLatest =
+    !activeSummary || activeSummary.localDate === todaySummary?.localDate;
+
   const latestSleepSummary = useMemo(() => {
-    if (todaySummary?.sleepMinutes && todaySummary.sleepMinutes > 0) {
-      return todaySummary;
+    if (activeSummary?.sleepMinutes && activeSummary.sleepMinutes > 0) {
+      return activeSummary;
     }
     const list = state?.summaries ?? [];
     for (let i = list.length - 1; i >= 0; i--) {
       if ((list[i].sleepMinutes ?? 0) > 0) return list[i];
     }
     return null;
-  }, [state, todaySummary]);
+  }, [state, activeSummary]);
 
   const healthSuggestion = useMemo(() => {
     const list = state?.summaries ?? [];
@@ -588,12 +1019,12 @@ export default function DashboardClient() {
 
   if (!authReady) {
     return (
-      <main className="bh-main space-y-4">
-        <div className="bh-skeleton h-10 w-48" />
-        <div className="grid gap-4 md:grid-cols-3">
-          <div className="bh-skeleton h-32" />
-          <div className="bh-skeleton h-32" />
-          <div className="bh-skeleton h-32" />
+      <main className="bh-main space-y-6">
+        <div className="bh-skeleton h-9 w-56" />
+        <div className="grid gap-5 md:grid-cols-3">
+          <div className="bh-skeleton h-40" />
+          <div className="bh-skeleton h-40" />
+          <div className="bh-skeleton h-40" />
         </div>
       </main>
     );
@@ -632,12 +1063,12 @@ export default function DashboardClient() {
 
   if (loading && !state) {
     return (
-      <main className="bh-main space-y-4">
-        <div className="bh-skeleton h-10 w-48" />
-        <div className="grid gap-4 md:grid-cols-3">
-          <div className="bh-skeleton h-32" />
-          <div className="bh-skeleton h-32" />
-          <div className="bh-skeleton h-32" />
+      <main className="bh-main space-y-6">
+        <div className="bh-skeleton h-9 w-56" />
+        <div className="grid gap-5 md:grid-cols-3">
+          <div className="bh-skeleton h-40" />
+          <div className="bh-skeleton h-40" />
+          <div className="bh-skeleton h-40" />
         </div>
       </main>
     );
@@ -645,25 +1076,24 @@ export default function DashboardClient() {
 
   if (!state) {
     return (
-      <main className="bh-main">
-        <div className="bh-card space-y-3">
-          <h1 className="text-xl font-semibold">Tidak dapat memuat data</h1>
+      <main className="bh-main flex min-h-dvh items-center justify-center">
+        <Surface className="max-w-md space-y-4">
+          <h1 className="text-xl font-semibold text-ink">Tidak dapat memuat data</h1>
           <p className="text-sm text-ink-2">
             {error ?? "Sesi Anda tidak ditemukan."}
           </p>
-          <button
-            type="button"
+          <Button
+            variant="default"
             onClick={() => {
               window.localStorage.removeItem(STORAGE_KEY);
               window.sessionStorage.removeItem("blanchealth_demo");
               setAuthId("");
               setDemoMode(false);
             }}
-            className="bh-btn bh-btn--primary"
           >
             Kembali ke halaman masuk
-          </button>
-        </div>
+          </Button>
+        </Surface>
       </main>
     );
   }
@@ -674,148 +1104,147 @@ export default function DashboardClient() {
     .filter((v): v is number => typeof v === "number");
 
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
-    { key: "beranda", label: "Beranda", icon: <Home size={18} strokeWidth={1.5} /> },
-    { key: "perangkat", label: "Perangkat", icon: <Watch size={18} strokeWidth={1.5} /> },
-    { key: "kanal", label: "Kanal", icon: <MessageSquare size={18} strokeWidth={1.5} /> },
-    { key: "target", label: "Target", icon: <Target size={18} strokeWidth={1.5} /> },
-    { key: "akun", label: "Akun", icon: <KeyRound size={18} strokeWidth={1.5} /> },
+    { key: "beranda", label: "Beranda", icon: <Home size={16} strokeWidth={1.6} /> },
+    { key: "perangkat", label: "Perangkat", icon: <Watch size={16} strokeWidth={1.6} /> },
+    { key: "kanal", label: "Kanal", icon: <MessageSquare size={16} strokeWidth={1.6} /> },
+    { key: "target", label: "Target", icon: <Target size={16} strokeWidth={1.6} /> },
+    { key: "akun", label: "Akun", icon: <KeyRound size={16} strokeWidth={1.6} /> },
   ];
 
   return (
-    <div className="bh-app">
-      {/* Top horizontal pill navigation */}
-      <header className="bh-topbar">
-        <div className="bh-topbar-inner">
-          <div className="flex items-center gap-2 font-semibold text-ink shrink-0">
-            <ShieldCheck size={20} color="var(--accent-main)" strokeWidth={1.75} />
-            <span>BlancHealth</span>
-          </div>
-
-          <nav aria-label="Menu utama" className="bh-pill-nav">
-            {navItems.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                aria-current={tab === item.key ? "page" : undefined}
-                onClick={() => switchTab(item.key)}
-                className="bh-pill-item"
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </nav>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <span role="status" className={`${badge.cls} hidden sm:inline-flex`}>
-              <Activity size={13} strokeWidth={1.75} />
-              <span>{badge.label}</span>
-            </span>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === "light" ? "Aktifkan mode gelap" : "Aktifkan mode terang"}
-              className="bh-btn !px-2.5 !py-2"
-            >
-              {theme === "light" ? <Moon size={16} strokeWidth={1.75} /> : <Sun size={16} strokeWidth={1.75} />}
-            </button>
-            {confirmLogout ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    window.localStorage.removeItem(STORAGE_KEY);
-                    window.sessionStorage.removeItem("blanchealth_demo");
-                    setConfirmLogout(false);
-                    setAuthId("");
-                    setDemoMode(false);
-                    setState(null);
-                  }}
-                  className="bh-btn bh-btn--primary !py-1.5 !px-3 text-xs"
-                >
-                  Ya, Keluar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmLogout(false)}
-                  className="bh-btn !py-1.5 !px-2.5 text-xs"
-                >
-                  Batal
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmLogout(true)}
-                aria-label="Keluar"
-                className="bh-btn !px-3 !py-2 text-xs"
-              >
-                <LogOut size={15} strokeWidth={1.75} />
-                <span className="hidden sm:inline">Keluar</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
+    <div className="flex min-h-dvh w-full flex-col md:flex-row bg-paper text-ink">
+      <Sidebar open={sidebarOpen} setOpen={setSidebarOpen}>
+        <SidebarBody>
+          <DashboardSidebarContent
+            navItems={navItems}
+            tab={tab}
+            switchTab={switchTab}
+            badge={badge}
+            theme={theme}
+            toggleTheme={toggleTheme}
+            confirmLogout={confirmLogout}
+            setConfirmLogout={setConfirmLogout}
+            onLogout={() => {
+              window.localStorage.removeItem(STORAGE_KEY);
+              window.sessionStorage.removeItem("blanchealth_demo");
+              setConfirmLogout(false);
+              setAuthId("");
+              setDemoMode(false);
+              setState(null);
+            }}
+          />
+        </SidebarBody>
+      </Sidebar>
 
       {/* Main content */}
+      <div className="flex-1 min-w-0">
       <main className="bh-main space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-ink">
-              {tab === "beranda" && "Ringkasan Hari Ini"}
-              {tab === "perangkat" && "Perangkat dan Sinkronisasi"}
-              {tab === "kanal" && "Kanal dan Notifikasi"}
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-2">
+          <div className="space-y-0.5">
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
+              {tab === "beranda" &&
+                `Halo, ${(state.user.displayName ?? "Pengguna").split(" ")[0]}!`}
+              {tab === "perangkat" && "Perangkat & Sinkronisasi"}
+              {tab === "kanal" && "Kanal & Notifikasi"}
               {tab === "target" && "Target Kesehatan"}
-              {tab === "akun" && "Keamanan dan Privasi"}
+              {tab === "akun" && "Keamanan & Privasi"}
             </h1>
-            <p className="mt-0.5 text-sm text-muted">
+            <p className="text-sm text-muted">
               {demoMode
-                ? "Pratinjau data contoh"
+                ? "Pratinjau data contoh — semua perubahan disimulasikan di browser."
                 : tab === "beranda"
-                  ? new Intl.DateTimeFormat("id-ID", {
-                      weekday: "long",
-                      day: "numeric",
-                      month: "long",
-                      year: "numeric",
-                    }).format(new Date())
-                  : `${state.user.displayName ?? "Akun"} (Server pribadi terhubung)`}
+                  ? "Ringkasan aktivitas, kalori, dan pemulihan harianmu."
+                  : `${state.user.displayName ?? "Akun"} — server pribadi terhubung`}
             </p>
           </div>
-          <div className="flex items-center gap-2 sm:hidden">
-            <span role="status" className={badge.cls}>
-              <Activity size={13} strokeWidth={1.75} />
+
+          <div className="flex flex-wrap items-center gap-2">
+            {tab === "beranda" && state.summaries.length > 0 && (
+              <div className="flex items-center gap-1.5 rounded-full border border-rule bg-paper-2 px-2 py-1">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={activeIndex <= 0}
+                  aria-label="Hari sebelumnya"
+                  onClick={() => {
+                    if (activeIndex > 0) {
+                      setSelectedDate(state.summaries[activeIndex - 1].localDate);
+                    }
+                  }}
+                >
+                  <ChevronLeft size={15} />
+                </Button>
+                <NativeSelect
+                  aria-label="Pilih tanggal riwayat"
+                  value={activeSummary?.localDate ?? ""}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="h-7 w-auto min-w-[140px] border-0 bg-transparent text-xs font-mono bh-num shadow-none"
+                >
+                  {[...state.summaries].reverse().map((s) => (
+                    <option key={s.localDate} value={s.localDate}>
+                      {s.localDate} ({Math.round(s.caloriesKcal)} kkal)
+                    </option>
+                  ))}
+                </NativeSelect>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={activeIndex >= state.summaries.length - 1}
+                  aria-label="Hari berikutnya"
+                  onClick={() => {
+                    if (activeIndex < state.summaries.length - 1) {
+                      setSelectedDate(state.summaries[activeIndex + 1].localDate);
+                    }
+                  }}
+                >
+                  <ChevronRight size={15} />
+                </Button>
+                {!isViewingLatest && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setSelectedDate("")}
+                  >
+                    Terbaru
+                  </Button>
+                )}
+              </div>
+            )}
+            <Badge variant={badge.variant} role="status" className="sm:hidden">
+              <Activity />
               <span>{badge.label}</span>
-            </span>
+            </Badge>
           </div>
         </div>
 
         {notice && (
-          <div role="status" className="bh-alert bh-alert--ok">
-            <CheckCircle2 size={16} className="shrink-0" />
+          <Alert variant="ok" role="status">
+            <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-accent" />
             <span>{notice}</span>
-          </div>
+          </Alert>
         )}
         {error && (
-          <div role="alert" className="bh-alert bh-alert--danger">
+          <Alert variant="danger" role="alert">
             <span>{error}</span>
-          </div>
+          </Alert>
         )}
 
         {/* SCREEN 3: BERANDA */}
         {tab === "beranda" && (() => {
-          const kcalNow = Math.round(todaySummary?.caloriesKcal ?? 0);
-          const proteinNow = Math.round(todaySummary?.proteinGrams ?? 0);
-          const waterNow = Math.round(todaySummary?.waterMl ?? 0);
-          const stepsNow = todaySummary?.steps ?? 0;
+          const kcalNow = Math.round(activeSummary?.caloriesKcal ?? 0);
+          const proteinNow = Math.round(activeSummary?.proteinGrams ?? 0);
+          const carbsNow = Math.round(activeSummary?.carbsGrams ?? 0);
+          const fatNow = Math.round(activeSummary?.fatGrams ?? 0);
+          const waterNow = Math.round(activeSummary?.waterMl ?? 0);
+          const stepsNow = activeSummary?.steps ?? 0;
           const sleepMin = latestSleepSummary?.sleepMinutes;
-          const light = todaySummary?.lightMinutes ?? 0;
-          const moderate = todaySummary?.moderateMinutes ?? 0;
-          const vigorous = todaySummary?.vigorousMinutes ?? 0;
+          const light = activeSummary?.lightMinutes ?? 0;
+          const moderate = activeSummary?.moderateMinutes ?? 0;
+          const vigorous = activeSummary?.vigorousMinutes ?? 0;
           const azm =
-            todaySummary?.activeZoneMinutes ?? moderate + vigorous * 2;
+            activeSummary?.activeZoneMinutes ?? moderate + vigorous * 2;
           const totalMins = Math.max(1, light + moderate + vigorous);
-          const actKcal = Math.round(todaySummary?.activityCaloriesKcal ?? 0);
+          const actKcal = Math.round(activeSummary?.activityCaloriesKcal ?? 0);
           const boostMl =
             stepsNow >= 10000 || vigorous >= 15
               ? 500
@@ -836,9 +1265,9 @@ export default function DashboardClient() {
             calories_kcal?: number;
             intensity: string;
           }> = [];
-          if (todaySummary?.exercisesSummary) {
+          if (activeSummary?.exercisesSummary) {
             try {
-              const parsed = JSON.parse(todaySummary.exercisesSummary);
+              const parsed = JSON.parse(activeSummary.exercisesSummary);
               if (Array.isArray(parsed)) exercises = parsed;
             } catch {
               // ignore malformed json
@@ -848,7 +1277,7 @@ export default function DashboardClient() {
             light > 0 || moderate > 0 || vigorous > 0 || azm > 0 || exercises.length > 0;
 
           const latestWeight =
-            todaySummary?.weightKg ??
+            activeSummary?.weightKg ??
             [...state.summaries]
               .reverse()
               .find((s) => typeof s.weightKg === "number")?.weightKg;
@@ -871,87 +1300,346 @@ export default function DashboardClient() {
           }
 
           const topFocus =
-            azm === 0 && stepsNow < 3000
-              ? "Jalan kaki ringan 15–20 menit atau mulai sesi Moderate untuk membuka zona aktif hari ini."
-              : sleepMin && sleepMin < 360 && vigorous >= 15
-                ? "Tidur singkat setelah latihan intens — utamakan protein dan istirahat lebih awal malam ini."
+            sleepMin && sleepMin < 360
+              ? "Tidur semalam kurang (< 6 jam) — utamakan pemulihan, protein cukup, dan hindari latihan terlalu berat."
+              : azm === 0 && stepsNow < 3000
+                ? "Jalan kaki ringan 15–20 menit atau mulai sesi Moderate untuk membuka zona aktif hari ini."
                 : remProtein > 25
                   ? `Prioritaskan sumber protein (+${remProtein} g lagi) agar pemulihan aktivitas tetap optimal.`
                   : remWater > 500
-                    ? `Kejar hidrasi ${remWater.toLocaleString("id-ID")} ml lagi agar keseimbangan cairan terjaga.`
-                    : "Ritme nutrisi, aktivitas, dan hidrasi Anda hari ini sudah seimbang — pertahankan.";
+                    ? `Kejar hidrasi ${fmtID(remWater)} ml lagi agar keseimbangan cairan terjaga.`
+                    : sleepMin && sleepMin >= 420 && sleepMin <= 540
+                      ? "Tidur baik (7–9 jam) dan ritme nutrisi serta hidrasi seimbang — pertahankan."
+                      : "Ritme nutrisi, aktivitas, dan hidrasi Anda hari ini sudah seimbang — pertahankan.";
+          const sleepStatus = sleepQualityBadge(sleepMin);
+
+          const coachSlides = [
+            {
+              tag: "Fokus Hari Ini",
+              read: `${dailyHour.toString().padStart(2, "0")}:00 WIB`,
+              title: topFocus,
+              body:
+                recent7.length > 0
+                  ? `Konsistensi 7 hari: ${
+                      recent7.filter(
+                        (s) => (s.steps ?? 0) >= 5000 || s.waterMl >= targetWater * 0.8,
+                      ).length
+                    }/${Math.min(7, state.summaries.length)} hari aktif dan terhidrasi.`
+                  : "Kirim foto makanan ke Telegram untuk mulai membangun tren.",
+            },
+            {
+              tag: "Aktivitas & Zona",
+              read: `${azm} AZM`,
+              title:
+                azm >= 30
+                  ? "Target 30 Active Zone Minutes hari ini tercapai."
+                  : `Tambah ${Math.max(1, 30 - azm)} mnt aktivitas sedang untuk capai 30 AZM.`,
+              body: `Ringan ${light} mnt · Moderate ${moderate} mnt · Vigorous ${vigorous} mnt (${fmtID(actKcal)} kkal).`,
+            },
+            {
+              tag: "Tidur & Hidrasi",
+              read: sleepMin ? fmtDuration(sleepMin) : "Belum ada",
+              title: sleepMin
+                ? `Kualitas tidur semalam: ${sleepStatus.label}.`
+                : ghOk
+                  ? "Wearable terhubung — klik Sinkron di tab Perangkat."
+                  : "Hubungkan Google Health, Whoop, atau Garmin di tab Perangkat.",
+              body:
+                remWater > 0
+                  ? `Kejar sisa ${fmtID(remWater)} ml air lagi menuju target ${fmtID(waterGoal)} ml.`
+                  : `Target hidrasi ${fmtID(waterGoal)} ml hari ini sudah terpenuhi.`,
+            },
+          ];
+          const activeSlide = coachSlides[coachSlide % coachSlides.length];
+
+          const ribbonDays = recent7.length > 0 ? recent7 : [{ localDate: "Hari ini", caloriesKcal: kcalNow, proteinGrams: proteinNow }];
+          const ribbonMax = Math.max(targetCalories * 1.2, ...ribbonDays.map((d) => d.caloriesKcal), 1);
+          const ribbonW = 520;
+          const ribbonMidY = 74;
+          const ribbonPts = ribbonDays.map((d, idx) => {
+            const x = ribbonDays.length === 1 ? ribbonW / 2 : (idx / (ribbonDays.length - 1)) * ribbonW;
+            const spread = Math.max(8, (d.caloriesKcal / ribbonMax) * 56);
+            return {
+              x,
+              pct: ribbonDays.length === 1 ? 50 : (idx / (ribbonDays.length - 1)) * 100,
+              spread,
+              fullDate: d.localDate,
+              label: d.localDate.slice(5),
+              kcal: Math.round(d.caloriesKcal),
+              protein: Math.round(d.proteinGrams ?? 0),
+            };
+          });
+          const defaultRibbonIdx = Math.max(
+            0,
+            ribbonPts.findIndex((p) => p.fullDate === activeSummary?.localDate),
+          );
+          const activeRibbonIdx =
+            ribbonIdx !== null && ribbonIdx >= 0 && ribbonIdx < ribbonPts.length
+              ? ribbonIdx
+              : defaultRibbonIdx >= 0
+                ? defaultRibbonIdx
+                : ribbonPts.length - 1;
+          const activeRibbonPt = ribbonPts[activeRibbonIdx] ?? ribbonPts[0];
+          const clampedPillLeft = Math.min(86, Math.max(14, activeRibbonPt.pct));
+          const upperOuter = ribbonPts.map((p) => `${p.x},${ribbonMidY - p.spread}`).join(" ");
+          const lowerOuter = [...ribbonPts].reverse().map((p) => `${p.x},${ribbonMidY + p.spread}`).join(" ");
+          const upperInner = ribbonPts.map((p) => `${p.x},${ribbonMidY - p.spread * 0.55}`).join(" ");
+          const lowerInner = [...ribbonPts].reverse().map((p) => `${p.x},${ribbonMidY + p.spread * 0.55}`).join(" ");
+
+          const totalSegs = 24;
+          const filledSegs = Math.min(
+            totalSegs,
+            Math.max(0, Math.round((kcalNow / Math.max(1, targetCalories)) * totalSegs)),
+          );
+
+          // Dual-wave 7-day curve: prefer weight if >=2 points, else sleepMinutes, else steps
+          const hasWeightTrend = recent7.filter((s) => typeof s.weightKg === "number").length >= 2;
+          const rawWaveSeries = hasWeightTrend
+            ? recent7.map((s) => s.weightKg ?? latestWeight ?? 70)
+            : recent7.some((s) => (s.sleepMinutes ?? 0) > 0)
+              ? recent7.map((s) => s.sleepMinutes ?? 0)
+              : recent7.map((s) => s.steps ?? 0);
+          const waveSeries = rawWaveSeries.length >= 2 ? rawWaveSeries : [0, rawWaveSeries[0] ?? 0];
+          const wMin = Math.min(...waveSeries);
+          const wMax = Math.max(...waveSeries);
+          const wSpan = Math.max(1, wMax - wMin);
+          const wavePoints = waveSeries.map((val, idx, arr) => {
+            const x = (idx / Math.max(1, arr.length - 1)) * 260;
+            const y = wMax === wMin ? 36 : 54 - ((val - wMin) / wSpan) * 38;
+            return { x, y };
+          });
+          const buildSmoothPath = (pts: Array<{ x: number; y: number }>) =>
+            pts.reduce((acc, p, i, a) => {
+              if (i === 0) return `M ${p.x} ${p.y}`;
+              const prev = a[i - 1];
+              const cx = (prev.x + p.x) / 2;
+              return `${acc} C ${cx} ${prev.y}, ${cx} ${p.y}, ${p.x} ${p.y}`;
+            }, "");
+          const wavePath = buildSmoothPath(wavePoints);
+          const comparePoints = wavePoints.map((p, i) => ({
+            x: p.x,
+            y: Math.min(58, Math.max(12, 36 + Math.sin(i * 1.1) * 10)),
+          }));
+          const comparePath = buildSmoothPath(comparePoints);
+          const lastWavePt = wavePoints[wavePoints.length - 1] ?? { x: 260, y: 36 };
 
           return (
-            <div className="space-y-4">
-              {/* Row 1: 7-col Main Chart & Quick Log + 5-col Target Harian */}
-              <div className="grid gap-4 lg:grid-cols-12">
-                <BentoCard
-                  title="Asupan & Tren 7 Hari"
-                  subtitle="Ringkasan kalori harian dan catatan cepat"
-                  className="lg:col-span-7 flex flex-col justify-between"
-                  action={
-                    <span className="bh-chip">
-                      Target {targetCalories.toLocaleString("id-ID")} kkal
-                    </span>
-                  }
-                >
-                  <div className="grid grid-cols-2 gap-3 border-b border-rule pb-4 sm:grid-cols-4">
-                    <div>
-                      <div className="text-xs text-muted">Kalori</div>
-                      <div className="mt-1 bh-mono text-lg font-semibold text-ink">
-                        {kcalNow.toLocaleString("id-ID")}
+            <div className="space-y-5">
+              {/* Row 1: 2x2 Metric Grid (5 cols) + Wide 7-Day Trend Card (7 cols) */}
+              <div className="grid gap-5 lg:grid-cols-12">
+                <div className="lg:col-span-5 grid grid-cols-2 gap-4">
+                  <Surface className="flex flex-col justify-between gap-4 p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted">Kalori Hari Ini</span>
+                      <span className="text-[11px] font-mono text-accent bh-num">
+                        {kcalPct}%
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="bh-figure text-3xl text-ink">
+                        <NumberFlow value={kcalNow} locales="id-ID" />
                         <span className="ml-1 text-xs font-normal text-muted">kkal</span>
                       </div>
+                      <ArrowUp size={15} className="text-accent shrink-0" aria-hidden="true" />
                     </div>
-                    <div>
-                      <div className="text-xs text-muted">Protein</div>
-                      <div className="mt-1 bh-mono text-lg font-semibold text-ink">
+                  </Surface>
+
+                  <Surface className="flex flex-col justify-between gap-4 p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted">Protein</span>
+                      <span className="text-[11px] font-mono text-muted bh-num">
+                        /{targetProtein} g
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="bh-figure text-3xl text-ink">
                         {proteinNow}
                         <span className="ml-1 text-xs font-normal text-muted">g</span>
                       </div>
+                      <ArrowUp size={15} className="text-accent shrink-0" aria-hidden="true" />
                     </div>
-                    <div>
-                      <div className="text-xs text-muted">Air</div>
-                      <div className="mt-1 bh-mono text-lg font-semibold text-ink">
-                        {waterNow.toLocaleString("id-ID")}
+                  </Surface>
+
+                  <Surface className="flex flex-col justify-between gap-4 p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted">Langkah Harian</span>
+                      <span className="text-[11px] font-mono text-muted bh-num">
+                        {azm} AZM
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="bh-figure text-3xl text-ink">
+                        {stepsNow >= 1000
+                          ? `${(stepsNow / 1000).toFixed(1)}`
+                          : stepsNow}
+                        <span className="ml-1 text-xs font-normal text-muted">
+                          {stepsNow >= 1000 ? "rb" : "lkh"}
+                        </span>
+                      </div>
+                      <Activity size={15} className="text-accent shrink-0" aria-hidden="true" />
+                    </div>
+                  </Surface>
+
+                  <Surface className="flex flex-col justify-between gap-4 p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted">Hidrasi</span>
+                      <span className="text-[11px] font-mono text-muted bh-num">
+                        /{fmtID(waterGoal)} ml
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="bh-figure text-3xl text-ink">
+                        {fmtID(waterNow)}
                         <span className="ml-1 text-xs font-normal text-muted">ml</span>
                       </div>
+                      <span className="text-xs font-mono text-muted bh-num">
+                        {Math.round((waterNow / Math.max(1, waterGoal)) * 100)}%
+                      </span>
                     </div>
-                    <div>
-                      <div className="text-xs text-muted">Langkah</div>
-                      <div className="mt-1 bh-mono text-lg font-semibold text-ink">
-                        {stepsNow.toLocaleString("id-ID")}
+                  </Surface>
+                </div>
+
+                <Surface className="lg:col-span-7 flex flex-col justify-between gap-4 p-5 sm:p-6">
+                  <header className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <h2 className="text-sm font-medium text-muted">
+                        Asupan &amp; Tren 7 Hari
+                      </h2>
+                      <div className="flex flex-wrap items-baseline gap-2.5">
+                        <span className="bh-figure text-3xl text-ink">
+                          {fmtID(kcalNow)}
+                          <span className="ml-1 text-sm font-normal text-muted">kkal</span>
+                        </span>
+                        <span className="text-xs font-medium text-accent bh-num">
+                          Target {fmtID(targetCalories)} kkal
+                        </span>
                       </div>
+                      <p className="text-xs text-muted">
+                        {remKcal > 0
+                          ? `Tersisa ${fmtID(remKcal)} kkal menuju target harian (${activeSummary?.localDate ?? "hari ini"}).`
+                          : `Target harian tercapai pada ${activeSummary?.localDate ?? "hari ini"}.`}
+                      </p>
+                    </div>
+                  </header>
+
+                  <div
+                    className="relative w-full pt-2 select-none touch-none cursor-ew-resize"
+                    onPointerMove={(e) => {
+                      if (ribbonPts.length <= 1) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                      setRibbonIdx(Math.round(ratio * (ribbonPts.length - 1)));
+                    }}
+                    onPointerDown={(e) => {
+                      if (ribbonPts.length <= 1) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                      const idx = Math.round(ratio * (ribbonPts.length - 1));
+                      setRibbonIdx(idx);
+                      const pt = ribbonPts[idx];
+                      if (pt && pt.fullDate !== "Hari ini") {
+                        setSelectedDate(pt.fullDate);
+                      }
+                    }}
+                    onPointerLeave={() => setRibbonIdx(null)}
+                  >
+                    <svg
+                      viewBox={`0 0 ${ribbonW} 148`}
+                      className="h-36 w-full overflow-visible"
+                      role="img"
+                      aria-label="Grafik pita asupan kalori tujuh hari terakhir"
+                    >
+                      <line
+                        x1="0"
+                        y1={ribbonMidY}
+                        x2={ribbonW}
+                        y2={ribbonMidY}
+                        stroke="var(--color-rule)"
+                        strokeDasharray="3 4"
+                      />
+                      <polygon
+                        points={`${upperOuter} ${lowerOuter}`}
+                        fill="var(--data-water)"
+                        opacity="0.22"
+                      />
+                      <polygon
+                        points={`${upperInner} ${lowerInner}`}
+                        fill="var(--color-accent)"
+                        opacity="0.45"
+                      />
+                      <line
+                        x1={activeRibbonPt.x}
+                        y1="14"
+                        x2={activeRibbonPt.x}
+                        y2="134"
+                        stroke="var(--color-accent)"
+                        strokeWidth="1.5"
+                        style={{ transition: "x1 120ms ease-out, x2 120ms ease-out" }}
+                      />
+                      <circle
+                        cx={activeRibbonPt.x}
+                        cy={ribbonMidY}
+                        r="4"
+                        fill="var(--color-accent)"
+                        style={{ transition: "cx 120ms ease-out" }}
+                      />
+                    </svg>
+                    <div
+                      className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 transition-[left] duration-150 ease-out"
+                      style={{ left: `${clampedPillLeft}%` }}
+                    >
+                      <div className="rounded-full border border-rule-strong bg-paper-2 px-3 py-1.5 text-center shadow-pop whitespace-nowrap">
+                        <span className="block font-mono text-xs font-semibold text-ink bh-num">
+                          {activeRibbonPt.label} · {fmtID(activeRibbonPt.kcal)} kkal
+                        </span>
+                        <span className="block font-mono text-[10px] text-muted bh-num">
+                          {activeRibbonPt.protein > 0
+                            ? `${activeRibbonPt.protein} g protein`
+                            : "Belum ada catatan"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-1 flex justify-between text-[11px] font-mono bh-num">
+                      {ribbonPts.map((p, i) => (
+                        <button
+                          key={`${p.label}-${i}`}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRibbonIdx(i);
+                            if (p.fullDate !== "Hari ini") {
+                              setSelectedDate(p.fullDate);
+                            }
+                          }}
+                          className={`cursor-pointer rounded px-1 py-0.5 transition-colors ${
+                            i === activeRibbonIdx
+                              ? "font-semibold text-accent"
+                              : "text-muted hover:text-ink"
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
-                  <CalorieBarChart
-                    days={recent7.map((s) => ({
-                      date: s.localDate,
-                      calories: s.caloriesKcal,
-                    }))}
-                    target={targetCalories}
-                  />
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rule bg-paper-2 p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule pt-3.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-1.5 text-xs font-medium text-muted">
-                        Catat cepat
-                      </span>
-                      <SegmentedActions
-                        items={[
-                          {
-                            key: "w250",
-                            label: "+250 ml Air",
-                            onClick: () => handleEnqueueCommand("log_water", { ml: 250 }),
-                          },
-                          {
-                            key: "w500",
-                            label: "+500 ml Air",
-                            onClick: () => handleEnqueueCommand("log_water", { ml: 500 }),
-                          },
-                        ]}
-                      />
+                      <span className="text-xs font-medium text-muted">Catat cepat</span>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => handleEnqueueCommand("log_water", { ml: 250 })}
+                      >
+                        +250 ml Air
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => handleEnqueueCommand("log_water", { ml: 500 })}
+                      >
+                        +500 ml Air
+                      </Button>
                     </div>
                     <form
                       onSubmit={(e) => {
@@ -969,315 +1657,370 @@ export default function DashboardClient() {
                       <label htmlFor="quick-weight-input" className="sr-only">
                         Berat badan (kg)
                       </label>
-                      <input
+                      <Input
                         id="quick-weight-input"
                         type="text"
                         inputMode="decimal"
                         value={quickWeight}
                         onChange={(e) => setQuickWeight(e.target.value)}
                         placeholder="Berat (kg)"
-                        className="bh-input w-24 !py-1.5 text-xs"
+                        className="h-8 w-28 text-xs"
                       />
-                      <button type="submit" className="bh-btn bh-btn--primary !py-1.5 !px-3 text-xs">
+                      <Button type="submit" variant="default" size="sm">
                         Simpan
-                      </button>
+                      </Button>
                     </form>
                   </div>
-                </BentoCard>
-
-                <BentoCard
-                  title="Target Harian"
-                  subtitle="Capaian nutrisi dan hidrasi hari ini"
-                  className="lg:col-span-5 flex flex-col justify-between"
-                  action={<span className="bh-chip">{kcalPct}% tercapai</span>}
-                >
-                  <div className="flex items-baseline gap-2 pb-2">
-                    <span className="bh-metric-value text-ink">
-                      {kcalNow.toLocaleString("id-ID")}
-                    </span>
-                    <span className="text-sm text-muted">
-                      / {targetCalories.toLocaleString("id-ID")} kkal
-                    </span>
-                  </div>
-
-                  <div className="space-y-4">
-                    <StripedProgressBar
-                      label="Kalori"
-                      value={kcalNow}
-                      target={targetCalories}
-                      unit="kkal"
-                    />
-                    <StripedProgressBar
-                      label="Protein"
-                      value={proteinNow}
-                      target={targetProtein}
-                      unit="g"
-                    />
-                    <StripedProgressBar
-                      label="Hidrasi"
-                      value={waterNow}
-                      target={waterGoal}
-                      unit="ml"
-                    />
-                  </div>
-                </BentoCard>
+                </Surface>
               </div>
 
-              {/* Row 2: 4-col Tidur & Berat + 4-col Aktivitas Fitbit + 4-col Rekomendasi */}
-              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-12">
-                <BentoCard
-                  title="Tidur & Berat"
-                  subtitle="Pemulihan dan tren 7 hari"
-                  className="lg:col-span-4 flex flex-col justify-between"
+              {/* Row 2: 3-col Coach Card + Segmented Calories Card + Dual-Wave Weight/Sleep Card */}
+              <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-12">
+                <Surface
+                  className="lg:col-span-4 flex flex-col justify-between gap-5 p-5 sm:p-6"
+                  style={{
+                    background:
+                      "linear-gradient(145deg, color-mix(in oklab, var(--data-water) 14%, var(--color-paper-2)), color-mix(in oklab, var(--color-accent) 24%, var(--color-paper-2)))",
+                  }}
+                  onMouseEnter={() => setCoachPaused(true)}
+                  onMouseLeave={() => setCoachPaused(false)}
                 >
-                  <MetricTile
-                    label="Tidur semalam"
-                    value={
-                      sleepMin
-                        ? `${Math.floor(sleepMin / 60)} j ${sleepMin % 60} m`
-                        : "Belum ada"
-                    }
-                    meta={
-                      latestSleepSummary &&
-                      latestSleepSummary.localDate !== todaySummary?.localDate
-                        ? `${latestSleepSummary.localDate} (${latestSleepSummary.sleepSource ?? sleepOrder[0]})`
-                        : `Sumber: ${latestSleepSummary?.sleepSource ?? sleepOrder[0]}`
-                    }
-                    className="!border-0 !bg-paper-2"
-                  />
-                  <MetricTile
-                    label="Berat badan"
-                    value={
-                      latestWeight
-                        ? `${latestWeight.toFixed(1).replace(".", ",")} kg`
-                        : "-"
-                    }
-                    meta={
-                      weightSeries.length >= 2
-                        ? (() => {
-                            const delta =
-                              weightSeries[weightSeries.length - 1] - weightSeries[0];
-                            const sign = delta > 0 ? "+" : "";
-                            return `${sign}${delta.toFixed(1).replace(".", ",")} kg dalam 7 hari`;
-                          })()
-                        : "Tren 7 hari belum tersedia"
-                    }
-                    trailing={
-                      <Sparkline
-                        values={weightSeries}
-                        label="Tren berat badan 7 hari"
-                      />
-                    }
-                    className="!border-0 !bg-paper-2"
-                  />
-                </BentoCard>
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={coachSlide % coachSlides.length}
+                      initial={{ opacity: 0, y: 5 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -5 }}
+                      transition={{ duration: 0.35, ease: "easeOut" }}
+                      className="space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex size-7 items-center justify-center rounded-full bg-paper-2 text-accent shadow-card">
+                            <Target size={14} strokeWidth={1.75} />
+                          </span>
+                          <div>
+                            <span className="block font-semibold text-ink">{activeSlide.tag}</span>
+                            <span className="block text-[11px] text-muted">{activeSlide.read}</span>
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-medium text-muted">BlancHealth Coach</span>
+                      </div>
 
-                <BentoCard
-                  title="Aktivitas Fitbit"
-                  subtitle={`Target 30 AZM (Sumber: ${stepsOrder[0]})`}
-                  className="lg:col-span-4 flex flex-col justify-between"
-                  action={
+                      <h2 className="text-lg font-semibold leading-snug text-ink">
+                        {activeSlide.title}
+                      </h2>
+                      <p className="text-xs leading-relaxed text-ink-2">
+                        {activeSlide.body}
+                      </p>
+                    </motion.div>
+                  </AnimatePresence>
+
+                  <div className="flex items-center justify-between pt-2">
+                    <span className="font-mono text-xs font-medium text-ink bh-num">
+                      {(coachSlide % coachSlides.length) + 1}/{coachSlides.length}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="secondary"
+                        size="icon-sm"
+                        className="rounded-full bg-paper-2/85"
+                        aria-label="Tips sebelumnya"
+                        onClick={() =>
+                          setCoachSlide((prev) => (prev - 1 + coachSlides.length) % coachSlides.length)
+                        }
+                      >
+                        <ChevronLeft size={14} />
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="icon-sm"
+                        className="rounded-full bg-paper-2/85"
+                        aria-label="Tips berikutnya"
+                        onClick={() => setCoachSlide((prev) => (prev + 1) % coachSlides.length)}
+                      >
+                        <ChevronRight size={14} />
+                      </Button>
+                    </div>
+                  </div>
+                </Surface>
+
+                <Surface className="lg:col-span-4 flex flex-col justify-between gap-5 p-5 sm:p-6">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="inline-flex size-8 items-center justify-center rounded-full bg-accent-soft text-accent">
+                        <Activity size={15} strokeWidth={1.75} />
+                      </span>
+                      <div>
+                        <h2 className="text-sm font-semibold text-ink">Kalori &amp; Makro</h2>
+                        <p className="text-[11px] text-muted">Keseimbangan asupan harian</p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <span className="block font-mono text-xs font-semibold text-ink bh-num">
+                        {fmtID(targetCalories)} kkal
+                      </span>
+                      <span className="block text-[11px] text-muted">Target harian</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
                     <div className="flex items-baseline gap-1.5">
-                      <span className="bh-mono text-lg font-semibold text-ink">{azm}</span>
-                      <span className="text-xs text-muted">AZM</span>
-                      {actKcal > 0 && (
-                        <span className="bh-chip">{actKcal} kkal</span>
-                      )}
+                      <span className="bh-figure text-3xl sm:text-4xl text-ink">
+                        <NumberFlow value={kcalNow} locales="id-ID" />
+                      </span>
+                      <span className="text-sm text-muted">/kkal</span>
                     </div>
-                  }
-                >
-                  <DotMatrixTrend
-                    values={stepValues}
-                    labels={stepLabels}
-                    peakLabel={peakDay}
-                  />
 
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-paper-2 flex">
-                    {hasActivity ? (
-                      <>
-                        {light > 0 && (
-                          <div
-                            style={{
-                              width: `${(light / totalMins) * 100}%`,
-                              background: "var(--data-fat)",
-                            }}
-                            title={`Ringan ${light} mnt`}
-                          />
-                        )}
-                        {moderate > 0 && (
-                          <div
-                            style={{
-                              width: `${(moderate / totalMins) * 100}%`,
-                              background: "var(--data-carbs)",
-                            }}
-                            title={`Moderate ${moderate} mnt`}
-                          />
-                        )}
-                        {vigorous > 0 && (
-                          <div
-                            style={{
-                              width: `${(vigorous / totalMins) * 100}%`,
-                              background: "var(--data-protein)",
-                            }}
-                            title={`Vigorous ${vigorous} mnt`}
-                          />
-                        )}
-                      </>
-                    ) : (
-                      <div className="h-full w-0" />
-                    )}
-                  </div>
+                    <div className="flex justify-between text-[11px] font-mono text-muted bh-num">
+                      <span>0</span>
+                      <span>{fmtID(targetCalories)}</span>
+                    </div>
 
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <div className="bh-well !p-2.5">
-                      <div className="text-muted">Ringan</div>
-                      <div className="mt-0.5 bh-mono text-sm font-semibold text-ink">
-                        {light} mnt
-                      </div>
-                    </div>
-                    <div className="bh-well !p-2.5">
-                      <div className="text-muted">Moderate</div>
-                      <div className="mt-0.5 bh-mono text-sm font-semibold text-ink">
-                        {moderate} mnt
-                      </div>
-                    </div>
-                    <div className="bh-well !p-2.5">
-                      <div className="text-muted">Vigorous</div>
-                      <div className="mt-0.5 bh-mono text-sm font-semibold text-ink">
-                        {vigorous} mnt
-                      </div>
-                    </div>
-                  </div>
-
-                  {exercises.length > 0 && (
-                    <ul className="divide-y divide-rule text-xs pt-1">
-                      {exercises.map((ex, i) => (
-                        <li
-                          key={`${ex.title}-${i}`}
-                          className="flex items-center justify-between py-1.5"
-                        >
-                          <div className="truncate pr-2">
-                            <span className="font-medium text-ink">{ex.title}</span>
-                            <span className="ml-1.5 bh-chip">{ex.intensity}</span>
-                          </div>
-                          <div className="bh-mono shrink-0 text-ink-2">
-                            {ex.duration_minutes} mnt
-                            {ex.calories_kcal ? `, ${ex.calories_kcal} kkal` : ""}
-                          </div>
-                        </li>
+                    <div
+                      className="grid grid-cols-24 gap-1"
+                      role="img"
+                      aria-label={`Progres kalori ${kcalPct} persen`}
+                    >
+                      {Array.from({ length: totalSegs }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-8 rounded-[3px] transition-colors ${
+                            idx < filledSegs ? "bg-accent" : "bg-paper-3"
+                          }`}
+                        />
                       ))}
-                    </ul>
-                  )}
-                </BentoCard>
-
-                <section className="bh-insight-card md:col-span-2 lg:col-span-4 flex flex-col justify-between space-y-4">
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium">
-                        Rekomendasi Hari Ini
-                      </span>
-                      <span className="bh-mono text-xs opacity-75">
-                        {dailyHour.toString().padStart(2, "0")}:00 WIB
-                      </span>
                     </div>
-
-                    <p className="text-base font-medium leading-snug">
-                      {topFocus}
-                    </p>
-
-                    <ul className="space-y-2 text-xs leading-relaxed opacity-90">
-                      <li>
-                        <span className="font-semibold">Aktivitas: </span>
-                        {azm > 0
-                          ? `${azm} AZM (${moderate} mnt Moderate, ${vigorous} mnt Vigorous). ${azm >= 30 ? "Target 30 AZM tercapai." : `Tambah ${30 - azm} mnt lagi.`}`
-                          : stepsNow > 0
-                            ? `${stepsNow.toLocaleString("id-ID")} langkah tercatat; tambah 20 mnt jalan cepat untuk masuk zona Moderate.`
-                            : ghOk
-                              ? "Google Health terhubung — klik Sinkron di tab Perangkat."
-                              : "Hubungkan Google Health di tab Perangkat."}
-                      </li>
-                      <li>
-                        <span className="font-semibold">Nutrisi: </span>
-                        {kcalNow === 0
-                          ? `Target ${targetCalories.toLocaleString("id-ID")} kkal & ${targetProtein} g protein. Kirim foto makanan ke Telegram.`
-                          : remKcal > 0
-                            ? `Tersisa ~${remKcal.toLocaleString("id-ID")} kkal dan ${remProtein} g protein menuju target.`
-                            : `Target kalori terpenuhi (${kcalNow.toLocaleString("id-ID")} kkal).`}
-                      </li>
-                      <li>
-                        <span className="font-semibold">Tidur &amp; Hidrasi: </span>
-                        {sleepMin
-                          ? `Tidur ${Math.floor(sleepMin / 60)} j ${sleepMin % 60} m`
-                          : "Tidur belum tersinkron"}
-                        {remWater > 0
-                          ? ` — minum ${remWater.toLocaleString("id-ID")} ml lagi.`
-                          : " — target hidrasi tercapai."}
-                      </li>
-                    </ul>
                   </div>
 
-                  {state.summaries.length > 0 && (
-                    <div className="border-t border-white/15 pt-3 text-xs opacity-80">
-                      Konsistensi 7 hari:{" "}
-                      {
-                        recent7.filter(
-                          (s) => (s.steps ?? 0) >= 5000 || s.waterMl >= targetWater * 0.8
-                        ).length
-                      }
-                      /{Math.min(7, state.summaries.length)} hari aktif dan terhidrasi.
+                  <div className="grid grid-cols-3 gap-3 border-t border-rule pt-3 text-xs">
+                    <div>
+                      <strong className="block font-mono text-sm font-semibold text-ink bh-num">
+                        {carbsNow} <span className="text-[11px] font-normal text-muted">g</span>
+                      </strong>
+                      <span className="text-[11px] text-muted">Karbohidrat</span>
                     </div>
-                  )}
-                </section>
+                    <div>
+                      <strong className="block font-mono text-sm font-semibold text-ink bh-num">
+                        {proteinNow} <span className="text-[11px] font-normal text-muted">g</span>
+                      </strong>
+                      <span className="text-[11px] text-muted">Protein</span>
+                    </div>
+                    <div>
+                      <strong className="block font-mono text-sm font-semibold text-ink bh-num">
+                        {fatNow} <span className="text-[11px] font-normal text-muted">g</span>
+                      </strong>
+                      <span className="text-[11px] text-muted">Lemak</span>
+                    </div>
+                  </div>
+                </Surface>
+
+                <Surface className="md:col-span-2 lg:col-span-4 flex flex-col justify-between gap-4 p-5 sm:p-6">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="inline-flex size-8 items-center justify-center rounded-full bg-paper-3 text-ink">
+                        <Moon size={15} strokeWidth={1.75} />
+                      </span>
+                      <div>
+                        <h2 className="text-sm font-semibold text-ink">Tidur &amp; Berat</h2>
+                        <p className="text-[11px] text-muted">
+                          {latestSleepSummary?.localDate
+                            ? `Tidur ${latestSleepSummary.localDate}`
+                            : "Tren 7 hari"}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <span className="block font-mono text-xs font-semibold text-ink bh-num">
+                        {typeof latestWeight === "number"
+                          ? `${latestWeight.toFixed(1)} kg`
+                          : "Belum dicatat"}
+                      </span>
+                      <span className="block text-[11px] text-muted">Berat badan</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-muted">
+                      <span>7 hari terakhir</span>
+                      <span>
+                        {hasWeightTrend ? "Tren berat" : "Tren tidur & pemulihan"}
+                      </span>
+                    </div>
+                    <svg
+                      viewBox="0 0 260 66"
+                      className="h-16 w-full overflow-visible"
+                      role="img"
+                      aria-label="Kurva tren berat badan dan tidur"
+                    >
+                      <line
+                        x1="0"
+                        y1="36"
+                        x2="260"
+                        y2="36"
+                        stroke="var(--color-rule)"
+                        strokeDasharray="3 3"
+                      />
+                      <path
+                        d={comparePath}
+                        fill="none"
+                        stroke="var(--color-rule-strong)"
+                        strokeWidth="1.75"
+                        strokeLinecap="round"
+                      />
+                      <path
+                        d={wavePath}
+                        fill="none"
+                        stroke="var(--data-water)"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <circle
+                        cx={lastWavePt.x}
+                        cy={lastWavePt.y}
+                        r="4.5"
+                        fill="var(--color-accent)"
+                        stroke="var(--color-paper-2)"
+                        strokeWidth="2"
+                      />
+                    </svg>
+                  </div>
+
+                  <div className="flex items-end justify-between gap-3 border-t border-rule pt-3">
+                    <div>
+                      <span className="block text-[11px] text-muted">Tidur semalam</span>
+                      <div className="bh-figure text-3xl text-ink">
+                        {sleepMin ? fmtDuration(sleepMin) : "Belum ada"}
+                      </div>
+                    </div>
+                    <div className="text-right space-y-0.5">
+                      <span className="block text-[11px] text-muted">
+                        Target tidur 7–9 jam
+                      </span>
+                      <span
+                        className={`block text-xs font-semibold ${
+                          sleepStatus.variant === "ok"
+                            ? "text-success"
+                            : sleepStatus.variant === "warn"
+                              ? "text-accent"
+                              : "text-muted"
+                        }`}
+                      >
+                        {sleepStatus.label}
+                      </span>
+                    </div>
+                  </div>
+                </Surface>
               </div>
 
-              {/* Row 3: Makanan hari ini */}
-              <BentoCard
-                title="Makanan hari ini"
-                subtitle={
-                  demoMode
-                    ? "Daftar contoh asupan harian"
-                    : "Ringkasan nutrisi dari Telegram"
-                }
-              >
-                {demoMode ? (
+              {/* Row 3: Catatan makanan */}
+              <Surface className="space-y-4">
+                <header className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-ink">
+                      Catatan makanan ({activeSummary?.localDate ?? "hari ini"})
+                    </h2>
+                    <p className="text-xs text-muted">
+                      {demoMode && isViewingLatest
+                        ? "Daftar contoh asupan harian beserta waktu"
+                        : "Ringkasan nutrisi terkonfirmasi dari Telegram"}
+                    </p>
+                  </div>
+                  {demoMode && isViewingLatest && (
+                    <Badge variant="outline">Contoh</Badge>
+                  )}
+                </header>
+
+                {demoMode && isViewingLatest ? (
                   <ul className="divide-y divide-rule text-sm">
                     {DEMO_MEALS.map((m) => (
                       <li
                         key={m.name}
-                        className="flex items-center justify-between py-2.5"
+                        className="flex items-center justify-between gap-4 py-2.5 first:pt-0 last:pb-0"
                       >
-                        <div>
-                          <div className="font-medium text-ink">{m.name}</div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs text-muted bh-num">{m.time}</span>
+                            <span className="font-medium text-ink">{m.name}</span>
+                          </div>
                           <div className="text-xs text-muted">{m.portion}</div>
                         </div>
-                        <div className="text-right">
-                          <div className="bh-mono font-semibold text-ink">
+                        <div className="text-right shrink-0">
+                          <div className="font-mono font-semibold text-ink bh-num">
                             {m.kcal} kkal
                           </div>
-                          <div className="text-xs text-muted">
+                          <div className="font-mono text-xs text-muted bh-num">
                             P {m.protein}g / K {m.carbs}g / L {m.fat}g
                           </div>
                         </div>
                       </li>
                     ))}
                   </ul>
-                ) : todaySummary && todaySummary.caloriesKcal > 0 ? (
-                  <p className="text-sm text-ink-2">
-                    Total hari ini:{" "}
-                    <span className="bh-mono font-semibold text-ink">
-                      {Math.round(todaySummary.caloriesKcal)} kkal
-                    </span>{" "}
-                    (Protein {Math.round(todaySummary.proteinGrams)} g, Karbo{" "}
-                    {Math.round(todaySummary.carbsGrams)} g, Lemak{" "}
-                    {Math.round(todaySummary.fatGrams)} g). Rincian item ada di{" "}
-                    <code className="bh-mono">/today</code> di Telegram.
-                  </p>
+                ) : activeSummary && activeSummary.caloriesKcal > 0 ? (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <Well className="!p-3">
+                        <div className="text-xs text-muted">Total Kalori</div>
+                        <div className="mt-1 font-mono text-base font-semibold text-ink bh-num">
+                          {fmtID(Math.round(activeSummary.caloriesKcal))} kkal
+                        </div>
+                      </Well>
+                      <Well className="!p-3">
+                        <div className="text-xs text-muted">Protein</div>
+                        <div className="mt-1 font-mono text-base font-semibold text-ink bh-num">
+                          {Math.round(activeSummary.proteinGrams)} g
+                        </div>
+                      </Well>
+                      <Well className="!p-3">
+                        <div className="text-xs text-muted">Karbohidrat</div>
+                        <div className="mt-1 font-mono text-base font-semibold text-ink bh-num">
+                          {Math.round(activeSummary.carbsGrams)} g
+                        </div>
+                      </Well>
+                      <Well className="!p-3">
+                        <div className="text-xs text-muted">Lemak</div>
+                        <div className="mt-1 font-mono text-base font-semibold text-ink bh-num">
+                          {Math.round(activeSummary.fatGrams)} g
+                        </div>
+                      </Well>
+                    </div>
+                    <p className="text-xs text-muted">
+                      Foto makanan diproses di memori dan tidak disimpan. Untuk melihat rincian per item atau membatalkan catatan terakhir, gunakan{" "}
+                      <code className="font-mono text-ink">/today</code> atau{" "}
+                      <code className="font-mono text-ink">/cancel</code> di{" "}
+                      <a
+                        href="https://t.me/blanchealthbot"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline hover:text-ink"
+                      >
+                        @blanchealthbot
+                      </a>
+                      .
+                    </p>
+                  </div>
                 ) : (
-                  <p className="text-sm text-muted">
-                    Belum ada makanan tercatat hari ini. Kirim foto atau teks makanan ke @blanchealthbot lalu tekan Simpan.
-                  </p>
+                  <Well className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="text-sm font-medium text-ink">
+                        Belum ada catatan makanan pada tanggal ini
+                      </div>
+                      <p className="text-xs text-muted">
+                        Kirim foto makanan atau teks menu ke @blanchealthbot lalu balas <code className="font-mono text-ink">ya</code> untuk menyimpan estimasi nutrisi.
+                      </p>
+                    </div>
+                    <a
+                      href="https://t.me/blanchealthbot"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-8 shrink-0 items-center justify-center rounded-well bg-accent px-3 text-xs font-medium text-accent-ink no-underline transition-colors hover:bg-accent-hover"
+                    >
+                      Buka @blanchealthbot
+                    </a>
+                  </Well>
                 )}
-              </BentoCard>
+              </Surface>
             </div>
           );
         })()}
@@ -1287,80 +2030,151 @@ export default function DashboardClient() {
           <div className="space-y-6">
             {state.recentCommands[0]?.status === "failed" &&
               state.recentCommands[0]?.lastError && (
-                <div role="alert" className="bh-alert bh-alert--danger">
+                <Alert variant="danger" role="alert">
                   Sinkronisasi terakhir gagal: {state.recentCommands[0].lastError}
-                </div>
+                </Alert>
               )}
-            <div className="grid gap-4 md:grid-cols-3">
+            <div className="grid gap-5 md:grid-cols-3">
               {[
-                { id: "google_health", name: "Google Health / Fitbit", metrics: "Tidur, langkah, berat" },
-                { id: "whoop", name: "Whoop", metrics: "Tidur, pemulihan, berat" },
-                { id: "garmin_agg", name: "Garmin (agregator)", metrics: "Langkah, tidur" },
+                {
+                  id: "google_health",
+                  name: "Google Health / Fitbit",
+                  metrics: "Tidur, langkah, zona aktif, berat",
+                  supportsImport: false,
+                },
+                {
+                  id: "whoop",
+                  name: "Whoop",
+                  metrics: "Tidur, pemulihan, berat (OAuth atau CSV/ZIP)",
+                  supportsImport: true,
+                },
+                {
+                  id: "garmin_agg",
+                  name: "Garmin",
+                  metrics: "Langkah, tidur, berat (Agregator atau CSV/ZIP)",
+                  supportsImport: true,
+                },
               ].map((p) => {
                 const conn = state.connections.find((c) => c.provider === p.id);
                 const connected = conn?.state === "connected";
+                const isImporting = importingProvider === p.id;
                 return (
-                  <div key={p.id} className="bh-card flex flex-col justify-between gap-4">
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-ink">{p.name}</span>
-                        <span className={connected ? "bh-chip bh-chip--ok" : "bh-chip"}>
-                          {connected ? "Terhubung" : "Belum terhubung"}
-                        </span>
+                  <Surface key={p.id} className="flex flex-col justify-between gap-5 p-5 sm:p-6">
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className={`inline-flex size-9 shrink-0 items-center justify-center rounded-full ${
+                              connected
+                                ? "bg-accent-soft text-accent"
+                                : "bg-paper-3 text-muted"
+                            }`}
+                          >
+                            <Watch size={16} strokeWidth={1.75} aria-hidden="true" />
+                          </span>
+                          <div>
+                            <h2 className="text-sm font-semibold text-ink">{p.name}</h2>
+                            <p className="text-xs text-muted">{p.metrics}</p>
+                          </div>
+                        </div>
+                        <Badge variant={connected ? "ok" : "neutral"} className="shrink-0">
+                          {connected ? "Terhubung" : "Belum"}
+                        </Badge>
                       </div>
-                      <p className="text-xs text-muted">{p.metrics}</p>
-                      {conn?.lastSyncAt && (
-                        <p className="text-xs text-ink-2">
-                          Sinkron terakhir{" "}
-                          {Math.max(1, Math.round((Date.now() - conn.lastSyncAt) / 60000))}{" "}
-                          menit lalu
-                        </p>
-                      )}
-                      {conn?.lastError && (
-                        <p className="text-xs text-danger">
-                          Gagal: {conn.lastError}
-                        </p>
-                      )}
+
+                      <div className="rounded-well border border-rule bg-paper px-3 py-2 text-xs">
+                        {conn?.lastError ? (
+                          <span className="text-error">Gagal: {conn.lastError}</span>
+                        ) : conn?.lastSyncAt ? (
+                          <span className="text-ink-2 bh-num">
+                            Auto-sync tiap 5 menit (terakhir{" "}
+                            <strong className="font-medium text-ink">
+                              {Math.max(1, Math.round((Date.now() - conn.lastSyncAt) / 60000))} menit lalu
+                            </strong>
+                            )
+                          </span>
+                        ) : (
+                          <span className="text-muted">
+                            {p.supportsImport
+                              ? "Siap dihubungkan via OAuth atau unggah ekspor CSV/ZIP."
+                              : "Izin baca saja — tidak mengubah data di akun Anda."}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          connected
-                            ? handleEnqueueCommand("sync_now", { provider: p.id })
-                            : handleConnectProvider(p.id)
-                        }
-                        className="bh-btn bh-btn--primary flex-1"
-                      >
-                        <RefreshCw size={15} />
-                        <span>{connected ? "Sinkron" : "Hubungkan"}</span>
-                      </button>
-                      {connected && (
-                        <button
-                          type="button"
+
+                    <div className="space-y-2 border-t border-rule pt-4">
+                      <div className="flex gap-2">
+                        <Button
+                          variant={connected ? "secondary" : "default"}
+                          className="flex-1"
                           onClick={() =>
-                            handleEnqueueCommand("disconnect_provider", { provider: p.id })
+                            connected
+                              ? handleEnqueueCommand("sync_now", { provider: p.id })
+                              : handleConnectProvider(p.id)
                           }
-                          className="bh-btn"
                         >
-                          Putuskan
-                        </button>
+                          <RefreshCw />
+                          <span>{connected ? "Sinkron sekarang" : "Hubungkan"}</span>
+                        </Button>
+                        {connected && (
+                          <Button
+                            variant="ghost"
+                            onClick={() =>
+                              handleEnqueueCommand("disconnect_provider", { provider: p.id })
+                            }
+                          >
+                            Putuskan
+                          </Button>
+                        )}
+                      </div>
+                      {p.supportsImport && (
+                        <label className="flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--r-btn)] border border-rule bg-paper px-3 text-xs font-medium text-ink transition-colors hover:bg-paper-3">
+                          <Upload size={14} strokeWidth={1.75} />
+                          <span>
+                            {isImporting
+                              ? "Mengimpor file…"
+                              : "Import Export CSV / ZIP"}
+                          </span>
+                          <input
+                            type="file"
+                            accept=".csv,.zip"
+                            className="sr-only"
+                            disabled={isImporting}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (file) {
+                                void handleImportWearableFile(
+                                  p.id as "garmin_agg" | "whoop",
+                                  file,
+                                );
+                              }
+                            }}
+                          />
+                        </label>
                       )}
                     </div>
-                  </div>
+                  </Surface>
                 );
               })}
             </div>
 
-            <section className="bh-card space-y-4">
-              <div>
-                <h2 className="text-lg font-semibold text-ink">
-                  Prioritas sumber data
-                </h2>
-                <p className="text-sm text-ink-2">
-                  Jika dua perangkat mencatat hari yang sama, hanya sumber
-                  teratas yang dipakai agar angka tidak ganda.
-                </p>
+            <Surface className="space-y-5 p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-rule pb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-ink">Prioritas sumber data</h2>
+                  <p className="mt-0.5 text-xs sm:text-sm text-muted">
+                    Jika dua perangkat mencatat hari yang sama, hanya sumber teratas yang dipakai agar angka tidak ganda.
+                  </p>
+                </div>
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={() => saveSettings("Prioritas sumber data diperbarui.")}
+                >
+                  Simpan Prioritas
+                </Button>
               </div>
               <div className="grid gap-4 md:grid-cols-3">
                 {[
@@ -1368,62 +2182,75 @@ export default function DashboardClient() {
                   { label: "Langkah", items: stepsOrder, setter: setStepsOrder },
                   { label: "Berat badan", items: weightOrder, setter: setWeightOrder },
                 ].map((group) => (
-                  <div key={group.label} className="bh-well space-y-2">
-                    <div className="text-sm font-semibold text-ink">{group.label}</div>
-                    {group.items.map((item, idx) => (
-                      <div
-                        key={item}
-                        className="flex items-center justify-between py-1.5 text-sm"
-                      >
-                        <span className="text-ink-2">
-                          {idx + 1}. {item}
-                        </span>
-                        <div className="flex gap-1">
-                          <button
-                            type="button"
+                  <Well key={group.label} className="space-y-2 p-4">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-muted pb-2 border-b border-rule">
+                      {group.label}
+                    </div>
+                    {group.items.map((item, idx) => {
+                      const labelMap: Record<string, string> = {
+                        google_health: "Google Health",
+                        whoop: "Whoop",
+                        garmin_agg: "Garmin",
+                        manual: "Manual",
+                      };
+                      const displayLabel = labelMap[item] ?? item;
+                      return (
+                        <div
+                          key={item}
+                          className="flex items-center justify-between rounded-[var(--r-sm)] px-2 py-1.5 text-sm hover:bg-paper-2 transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className={`inline-flex size-5 items-center justify-center rounded-md font-mono text-[11px] font-semibold bh-num ${
+                                idx === 0
+                                  ? "bg-accent text-accent-ink"
+                                  : "bg-paper-3 text-muted"
+                              }`}
+                            >
+                              {idx + 1}
+                            </span>
+                            <span className="font-medium text-ink">{displayLabel}</span>
+                          </div>
+                          <div className="flex gap-0.5">
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
                             aria-label={`Naikkan ${item}`}
                             disabled={idx === 0}
                             onClick={() => moveItem(group.items, group.setter, idx, -1)}
-                            className="bh-btn bh-btn--ghost px-2"
                           >
-                            <ArrowUp size={14} />
-                          </button>
-                          <button
-                            type="button"
+                            <ArrowUp />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
                             aria-label={`Turunkan ${item}`}
                             disabled={idx === group.items.length - 1}
                             onClick={() => moveItem(group.items, group.setter, idx, 1)}
-                            className="bh-btn bh-btn--ghost px-2"
                           >
-                            <ArrowDown size={14} />
-                          </button>
+                            <ArrowDown />
+                          </Button>
                         </div>
                       </div>
-                    ))}
-                  </div>
+                      );
+                    })}
+                  </Well>
                 ))}
               </div>
-              <button
-                type="button"
-                onClick={() => saveSettings("Prioritas sumber data diperbarui.")}
-                className="bh-btn bh-btn--primary"
-              >
-                Simpan Prioritas
-              </button>
-            </section>
+            </Surface>
           </div>
         )}
 
         {/* SCREEN 5: KANAL & NOTIFIKASI */}
         {tab === "kanal" && (
-          <div className="grid gap-6 md:grid-cols-2">
-            <section className="bh-card space-y-4">
-              <h2 className="text-lg font-semibold text-ink">Kanal chat</h2>
-              <div className="space-y-3">
+          <div className="grid gap-5 md:grid-cols-2">
+            <Surface className="space-y-5">
+              <h2 className="text-base font-semibold text-ink">Kanal chat</h2>
+              <div className="divide-y divide-rule rounded-well border border-rule bg-paper">
                 {(["telegram", "whatsapp", "line"] as const).map((ch) => (
                   <label
                     key={ch}
-                    className="bh-well flex items-center justify-between cursor-pointer"
+                    className="flex cursor-pointer items-center justify-between px-3.5 py-3"
                   >
                     <div className="flex items-center gap-3">
                       <input
@@ -1440,124 +2267,121 @@ export default function DashboardClient() {
                             : "LINE"}
                       </span>
                     </div>
-                    <span className={ch === "telegram" ? "bh-chip bh-chip--ok" : "bh-chip"}>
+                    <Badge variant={ch === "telegram" ? "ok" : "neutral"}>
                       {ch === "telegram" ? "Terhubung" : "Segera"}
-                    </span>
+                    </Badge>
                   </label>
                 ))}
               </div>
 
               <div className="border-t border-rule pt-4 space-y-3">
-                <button
-                  type="button"
-                  onClick={() => setPairCode("BH-9M3K7P")}
-                  className="bh-btn"
-                >
+                <Button variant="secondary" onClick={() => setPairCode("BH-9M3K7P")}>
                   Buat kode pairing /link
-                </button>
+                </Button>
                 {pairCode && (
-                  <div className="flex items-center justify-between bh-well">
-                    <code className="bh-mono text-sm font-semibold">
+                  <Well className="flex items-center justify-between gap-2">
+                    <code className="font-mono text-sm font-semibold text-ink">
                       /link {pairCode}
                     </code>
-                    <button
-                      type="button"
-                      onClick={() => navigator.clipboard?.writeText(`/link ${pairCode}`)}
-                      className="bh-btn"
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(`/link ${pairCode}`);
+                        setCopiedPair(true);
+                        setTimeout(() => setCopiedPair(false), 1800);
+                      }}
                     >
-                      <Clipboard size={14} />
-                      <span>Salin</span>
-                    </button>
-                  </div>
+                      {copiedPair ? <Check /> : <Clipboard />}
+                      <span>{copiedPair ? "Tersalin" : "Salin"}</span>
+                    </Button>
+                  </Well>
                 )}
               </div>
-            </section>
+            </Surface>
 
-            <section className="bh-card space-y-4">
-              <h2 className="text-lg font-semibold text-ink">
-                Jadwal notifikasi dan zona waktu
+            <Surface className="space-y-5">
+              <h2 className="text-base font-semibold text-ink">
+                Jadwal notifikasi &amp; zona waktu
               </h2>
-              <label className="flex items-center gap-2 text-sm text-ink">
-                <input
-                  type="checkbox"
+              <div className="flex items-center justify-between gap-3 rounded-well border border-rule bg-paper px-3.5 py-3">
+                <Label htmlFor="daily-enabled-switch" className="cursor-pointer">
+                  Kirim ringkasan harian dan Morning Coach
+                </Label>
+                <Switch
+                  id="daily-enabled-switch"
                   checked={dailyEnabled}
-                  onChange={(e) => setDailyEnabled(e.target.checked)}
+                  onCheckedChange={setDailyEnabled}
                 />
-                <span>Kirim ringkasan harian dan Morning Coach</span>
-              </label>
+              </div>
 
               <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="hour-set" className="block text-xs text-muted">
+                <div className="space-y-1.5">
+                  <Label htmlFor="hour-set" className="text-xs text-muted">
                     Laporan harian
-                  </label>
-                  <input
+                  </Label>
+                  <Input
                     id="hour-set"
                     type="number"
                     min={0}
                     max={23}
                     value={dailyHour}
                     onChange={(e) => setDailyHour(Number(e.target.value))}
-                    className="bh-input mt-1"
                   />
                 </div>
-                <div>
-                  <label htmlFor="quiet-s" className="block text-xs text-muted">
+                <div className="space-y-1.5">
+                  <Label htmlFor="quiet-s" className="text-xs text-muted">
                     Tenang mulai
-                  </label>
-                  <input
+                  </Label>
+                  <Input
                     id="quiet-s"
                     type="number"
                     min={0}
                     max={23}
                     value={quietStart}
                     onChange={(e) => setQuietStart(Number(e.target.value))}
-                    className="bh-input mt-1"
                   />
                 </div>
-                <div>
-                  <label htmlFor="quiet-e" className="block text-xs text-muted">
+                <div className="space-y-1.5">
+                  <Label htmlFor="quiet-e" className="text-xs text-muted">
                     Tenang selesai
-                  </label>
-                  <input
+                  </Label>
+                  <Input
                     id="quiet-e"
                     type="number"
                     min={0}
                     max={23}
                     value={quietEnd}
                     onChange={(e) => setQuietEnd(Number(e.target.value))}
-                    className="bh-input mt-1"
                   />
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="tz-search" className="block text-xs text-muted">
-                  Cari zona waktu
-                </label>
-                <input
+              <div className="space-y-2">
+                <Label htmlFor="tz-search" className="text-xs text-muted">
+                  Zona waktu
+                </Label>
+                <Input
                   id="tz-search"
                   type="text"
                   value={tzQuery}
                   onChange={(e) => setTzQuery(e.target.value)}
                   placeholder="Cari kota, mis. Jakarta"
-                  className="bh-input mt-1"
                 />
-                <select
+                <NativeSelect
                   aria-label="Pilih zona waktu"
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
-                  className="bh-input mt-2"
                 >
                   {filteredTimezones.map((tz) => (
                     <option key={tz} value={tz}>
                       {tz}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </div>
 
-              <div className="bh-well space-y-1">
+              <Well className="space-y-1">
                 <div className="flex items-center gap-1.5 text-xs text-muted">
                   <Bell size={13} />
                   <span>Pratinjau pesan {primaryChannel}</span>
@@ -1567,180 +2391,228 @@ export default function DashboardClient() {
                     ? `Laporan harian dijadwalkan pukul ${String(dailyHour).padStart(2, "0")}:00 (${timezone}), hening pukul ${String(quietStart).padStart(2, "0")}:00–${String(quietEnd).padStart(2, "0")}:00.`
                     : "Notifikasi proaktif dinonaktifkan."}
                 </p>
-              </div>
+              </Well>
 
-              <button
-                type="button"
+              <Button
+                variant="default"
                 onClick={() => saveSettings("Pengaturan kanal disimpan.")}
-                className="bh-btn bh-btn--primary"
               >
                 Simpan Pengaturan
-              </button>
-            </section>
+              </Button>
+            </Surface>
           </div>
         )}
 
         {/* SCREEN 6: TARGET KESEHATAN */}
         {tab === "target" && (
-          <div className="grid gap-6 md:grid-cols-2">
-            <section className="bh-card space-y-5">
-              <h2 className="text-lg font-semibold text-ink">
-                Sesuaikan target harian
-              </h2>
-
-              <div className="space-y-2">
-                <div className="flex justify-between text-sm">
-                  <label htmlFor="range-cal" className="font-medium text-ink">
-                    Kalori harian
-                  </label>
-                  <span className="bh-mono text-ink">{targetCalories} kkal</span>
+          <div className="grid gap-5 md:grid-cols-2 items-stretch">
+            <Surface className="flex flex-col justify-between gap-6 p-5 sm:p-6">
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-ink">
+                      Sesuaikan target harian
+                    </h2>
+                    <p className="text-xs text-muted">
+                      Geser untuk mengatur target kalori, protein, dan hidrasi.
+                    </p>
+                  </div>
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => saveSettings("Target kesehatan disimpan.")}
+                  >
+                    Simpan Target
+                  </Button>
                 </div>
-                <input
-                  id="range-cal"
-                  type="range"
-                  min={1200}
-                  max={3500}
-                  step={50}
-                  value={targetCalories}
-                  onChange={(e) => setTargetCalories(Number(e.target.value))}
-                  className="w-full"
-                />
+
+                <div className="space-y-4">
+                  <div className="rounded-well border border-rule bg-paper p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between text-sm">
+                      <Label htmlFor="range-cal" className="font-medium text-ink">
+                        Kalori harian
+                      </Label>
+                      <span className="font-mono text-sm font-semibold text-accent bh-num">
+                        {fmtID(targetCalories)} kkal
+                      </span>
+                    </div>
+                    <Slider
+                      id="range-cal"
+                      min={1200}
+                      max={3500}
+                      step={50}
+                      value={[targetCalories]}
+                      onValueChange={([v]) => setTargetCalories(v)}
+                    />
+                  </div>
+
+                  <div className="rounded-well border border-rule bg-paper p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between text-sm">
+                      <Label htmlFor="range-prot" className="font-medium text-ink">
+                        Protein harian
+                      </Label>
+                      <span className="font-mono text-sm font-semibold text-accent bh-num">
+                        {targetProtein} g
+                      </span>
+                    </div>
+                    <Slider
+                      id="range-prot"
+                      min={40}
+                      max={220}
+                      step={5}
+                      value={[targetProtein]}
+                      onValueChange={([v]) => setTargetProtein(v)}
+                    />
+                  </div>
+
+                  <div className="rounded-well border border-rule bg-paper p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between text-sm">
+                      <Label htmlFor="range-water" className="font-medium text-ink">
+                        Hidrasi harian
+                      </Label>
+                      <span className="font-mono text-sm font-semibold text-accent bh-num">
+                        {fmtID(targetWater)} ml
+                      </span>
+                    </div>
+                    <Slider
+                      id="range-water"
+                      min={1000}
+                      max={4000}
+                      step={100}
+                      value={[targetWater]}
+                      onValueChange={([v]) => setTargetWater(v)}
+                    />
+                  </div>
+                </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex justify-between text-sm">
-                  <label htmlFor="range-prot" className="font-medium text-ink">
-                    Protein harian
-                  </label>
-                  <span className="bh-mono text-ink">{targetProtein} g</span>
-                </div>
-                <input
-                  id="range-prot"
-                  type="range"
-                  min={40}
-                  max={220}
-                  step={5}
-                  value={targetProtein}
-                  onChange={(e) => setTargetProtein(Number(e.target.value))}
-                  className="w-full"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex justify-between text-sm">
-                  <label htmlFor="range-water" className="font-medium text-ink">
-                    Hidrasi harian
-                  </label>
-                  <span className="bh-mono text-ink">{targetWater} ml</span>
-                </div>
-                <input
-                  id="range-water"
-                  type="range"
-                  min={1000}
-                  max={4000}
-                  step={100}
-                  value={targetWater}
-                  onChange={(e) => setTargetWater(Number(e.target.value))}
-                  className="w-full"
-                />
-              </div>
-
-              <div className="bh-well space-y-2">
-                <div className="text-xs font-medium text-ink">
-                  Saran dari data Google Health
+              <Well className="space-y-2">
+                <div className="text-xs font-semibold text-ink">
+                  Saran dari data wearable (Google Health, Whoop, Garmin)
                 </div>
                 {healthSuggestion ? (
                   <>
-                    <p className="text-xs text-ink-2">
+                    <p className="text-xs text-ink-2 leading-relaxed">
                       Dihitung dari berat{" "}
-                      <span className="bh-mono">
+                      <span className="font-mono text-ink bh-num">
                         {healthSuggestion.latestWeight.toFixed(1).replace(".", ",")} kg
                       </span>{" "}
                       dan rata-rata{" "}
-                      <span className="bh-mono">
-                        {healthSuggestion.avgSteps.toLocaleString("id-ID")}
+                      <span className="font-mono text-ink bh-num">
+                        {fmtID(healthSuggestion.avgSteps)}
                       </span>{" "}
                       langkah per hari:{" "}
-                      <span className="bh-mono">
-                        {healthSuggestion.calories} kkal
+                      <span className="font-mono text-ink bh-num">
+                        {fmtID(healthSuggestion.calories)} kkal
                       </span>
                       , protein{" "}
-                      <span className="bh-mono">{healthSuggestion.protein} g</span>
+                      <span className="font-mono text-ink bh-num">
+                        {healthSuggestion.protein} g
+                      </span>
                       , air{" "}
-                      <span className="bh-mono">{healthSuggestion.water} ml</span>.
+                      <span className="font-mono text-ink bh-num">
+                        {fmtID(healthSuggestion.water)} ml
+                      </span>
+                      .
                     </p>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => {
                         setTargetCalories(healthSuggestion.calories);
                         setTargetProtein(healthSuggestion.protein);
                         setTargetWater(healthSuggestion.water);
-                        setNotice("Saran target dari Google Health diterapkan ke slider.");
+                        setNotice("Saran target dari data wearable diterapkan ke slider.");
                       }}
-                      className="bh-btn"
                     >
                       Terapkan Saran
-                    </button>
+                    </Button>
                   </>
                 ) : (
                   <p className="text-xs text-muted">
-                    Belum ada data berat badan dari Google Health. Hubungkan
-                    perangkat atau catat berat badan lewat bot.
+                    Belum ada data berat badan dari wearable. Hubungkan perangkat di tab Perangkat atau catat berat badan lewat bot.
                   </p>
                 )}
+              </Well>
+            </Surface>
+
+            <Surface className="flex flex-col justify-between gap-5 p-5 sm:p-6">
+              <div className="space-y-4">
+                <div className="border-b border-rule pb-4">
+                  <h2 className="text-base font-semibold text-ink">
+                    Pratinjau Capaian Hari Ini
+                  </h2>
+                  <p className="text-xs text-muted">
+                    Simulasi langsung terhadap catatan hari ini ({todaySummary?.localDate ?? "hari ini"})
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <ProgressRing
+                    label="Pratinjau Kalori"
+                    value={todaySummary?.caloriesKcal ?? 0}
+                    target={targetCalories}
+                    unit="kkal"
+                    colorVar="var(--color-accent)"
+                  />
+                  <ProgressRing
+                    label="Pratinjau Protein"
+                    value={todaySummary?.proteinGrams ?? 0}
+                    target={targetProtein}
+                    unit="g"
+                    colorVar="var(--data-protein)"
+                  />
+                  <ProgressRing
+                    label="Pratinjau Air"
+                    value={todaySummary?.waterMl ?? 0}
+                    target={targetWater}
+                    unit="ml"
+                    colorVar="var(--data-water)"
+                  />
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => saveSettings("Target kesehatan disimpan.")}
-                className="bh-btn bh-btn--primary"
-              >
-                Simpan Target
-              </button>
-            </section>
-
-            <section className="space-y-4">
-              <ProgressRing
-                label="Pratinjau Kalori"
-                value={todaySummary?.caloriesKcal ?? 920}
-                target={targetCalories}
-                unit="kkal"
-                colorVar="var(--accent-main)"
-              />
-              <ProgressRing
-                label="Pratinjau Protein"
-                value={todaySummary?.proteinGrams ?? 46}
-                target={targetProtein}
-                unit="g"
-                colorVar="var(--data-protein)"
-              />
-              <ProgressRing
-                label="Pratinjau Air"
-                value={todaySummary?.waterMl ?? 1250}
-                target={targetWater}
-                unit="ml"
-                colorVar="var(--data-water)"
-              />
-            </section>
+              <div className="grid grid-cols-3 gap-3 border-t border-rule pt-4 text-xs">
+                <div className="rounded-well border border-rule bg-paper p-3">
+                  <span className="block text-muted">Kalori protein</span>
+                  <strong className="mt-1 block font-mono text-sm font-semibold text-ink bh-num">
+                    {Math.round((targetProtein * 4 / Math.max(1, targetCalories)) * 100)}%
+                  </strong>
+                </div>
+                <div className="rounded-well border border-rule bg-paper p-3">
+                  <span className="block text-muted">Sisa kalori</span>
+                  <strong className="mt-1 block font-mono text-sm font-semibold text-ink bh-num">
+                    {fmtID(Math.max(0, targetCalories - Math.round(todaySummary?.caloriesKcal ?? 0)))} kkal
+                  </strong>
+                </div>
+                <div className="rounded-well border border-rule bg-paper p-3">
+                  <span className="block text-muted">Target dasar air</span>
+                  <strong className="mt-1 block font-mono text-sm font-semibold text-ink bh-num">
+                    {fmtID(targetWater)} ml
+                  </strong>
+                </div>
+              </div>
+            </Surface>
           </div>
         )}
 
         {/* SCREEN 7: KEAMANAN & PRIVASI */}
         {tab === "akun" && (
-          <div className="space-y-6">
-            <section className="bh-card space-y-4">
-              <h2 className="text-lg font-semibold text-ink">
-                Kunci Gemini (write-only)
-              </h2>
-              <p className="text-sm text-ink-2">
-                Kunci dienkripsi di browser Anda sebelum dikirim. Kunci tidak
-                pernah ditampilkan kembali.
-              </p>
+          <div className="space-y-5">
+            <Surface className="space-y-4">
+              <div>
+                <h2 className="text-base font-semibold text-ink">
+                  Kunci AI (write-only)
+                </h2>
+                <p className="mt-1 text-sm text-ink-2">
+                  Tempel API key Gemini, Claude, OpenRouter, OpenAI, atau Groq. Kunci dienkripsi di browser Anda sebelum dikirim dan tidak pernah ditampilkan kembali.
+                </p>
+              </div>
 
               {state.geminiSecret && !editingSecret ? (
-                <div className="bh-well flex flex-wrap items-center justify-between gap-3">
+                <Well className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <code className="bh-mono text-sm font-semibold text-ink">
+                    <code className="font-mono text-sm font-semibold text-ink">
                       {state.geminiSecret.masked}
                     </code>
                     <p className="mt-1 text-xs text-muted">
@@ -1750,181 +2622,151 @@ export default function DashboardClient() {
                     </p>
                   </div>
                   <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingSecret(true)}
-                      className="bh-btn"
-                    >
+                    <Button variant="secondary" size="sm" onClick={() => setEditingSecret(true)}>
                       Ganti
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
                       onClick={() =>
                         setState((prev) =>
                           prev ? { ...prev, geminiSecret: null } : prev,
                         )
                       }
-                      className="bh-btn bh-btn--danger"
                     >
                       Hapus
-                    </button>
+                    </Button>
                   </div>
-                </div>
+                </Well>
               ) : (
-                <form onSubmit={handleSaveGeminiKey} className="space-y-3">
-                  <input
+                <form onSubmit={handleSaveGeminiKey} className="space-y-3 max-w-md">
+                  <Input
                     type="password"
                     value={geminiInput}
                     onChange={(e) => setGeminiInput(e.target.value)}
-                    placeholder="AIza..."
-                    className="bh-input"
+                    placeholder="AIza... / sk-ant-... / sk-or-... / sk-..."
                     required
                   />
                   <div className="flex gap-2">
-                    <button
-                      type="submit"
-                      disabled={secretBusy}
-                      className="bh-btn bh-btn--primary"
-                    >
+                    <Button type="submit" variant="default" disabled={secretBusy}>
                       {secretBusy ? "Memvalidasi…" : "Enkripsi dan Simpan"}
-                    </button>
+                    </Button>
                     {editingSecret && (
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
                         onClick={() => setEditingSecret(false)}
-                        className="bh-btn"
                       >
                         Batal
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </form>
               )}
-            </section>
+            </Surface>
 
-            <section className="bh-card space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-semibold text-ink">
-                  Di mana data Anda
-                </h2>
-                <Link href="/privacy" className="text-sm text-ink-2 hover:underline">
+            <Surface className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-ink">Di mana data Anda</h2>
+                <Link
+                  href="/privacy"
+                  className="text-sm text-ink-2 underline decoration-rule-strong underline-offset-4 hover:text-ink"
+                >
                   Baca Kebijakan Privasi
                 </Link>
               </div>
-              <div className="grid gap-3 md:grid-cols-3">
-                <div className="bh-well space-y-1">
+              <div className="grid gap-4 border-t border-rule pt-4 md:grid-cols-3">
+                <div className="space-y-1">
                   <div className="text-sm font-semibold text-ink">1. Chat</div>
-                  <p className="text-xs text-ink-2">
-                    Telegram langsung ke VPS. WhatsApp/LINE transit sementara
-                    di cloud lalu dihapus setelah diproses.
+                  <p className="text-xs text-ink-2 leading-relaxed">
+                    Telegram langsung ke VPS. WhatsApp/LINE transit sementara di cloud lalu dihapus setelah diproses.
                   </p>
                 </div>
-                <div className="bh-well space-y-1">
-                  <div className="text-sm font-semibold text-ink">
-                    2. Server pribadi
-                  </div>
-                  <p className="text-xs text-ink-2">
-                    Data mentah makanan, tidur, berat, dan token terenkripsi
-                    disimpan lokal di SQLite VPS Anda.
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-ink">2. Server pribadi</div>
+                  <p className="text-xs text-ink-2 leading-relaxed">
+                    Data mentah makanan, tidur, berat, dan token terenkripsi disimpan lokal di SQLite VPS Anda.
                   </p>
                 </div>
-                <div className="bh-well space-y-1">
-                  <div className="text-sm font-semibold text-ink">
-                    3. Ringkasan di dashboard
-                  </div>
-                  <p className="text-xs text-ink-2">
-                    Hanya angka agregat harian yang dikirim ke cloud untuk
-                    menampilkan grafik di browser.
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-ink">3. Ringkasan di dashboard</div>
+                  <p className="text-xs text-ink-2 leading-relaxed">
+                    Hanya angka agregat harian yang dikirim ke cloud untuk menampilkan grafik di browser.
                   </p>
                 </div>
               </div>
-            </section>
+            </Surface>
 
-            <section className="bh-card space-y-4">
-              <h2 className="text-lg font-semibold text-ink">
-                Ekspor dan penghapusan data
+            <Surface className="space-y-4">
+              <h2 className="text-base font-semibold text-ink">
+                Ekspor &amp; penghapusan data
               </h2>
               <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
                   onClick={() =>
                     setNotice("Permintaan ekspor data masuk antrean VPS.")
                   }
-                  className="bh-btn"
                 >
-                  <Download size={16} />
+                  <Download />
                   <span>Ekspor data</span>
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="destructive"
                   onClick={() => setShowDeleteDialog(true)}
-                  className="bh-btn bh-btn--danger"
                 >
-                  <Trash2 size={16} />
+                  <Trash2 />
                   <span>Hapus semua data</span>
-                </button>
+                </Button>
               </div>
 
-              {showDeleteDialog && (
-                <div className="bh-well space-y-3">
-                  <p className="text-sm text-ink">
-                    Semua catatan di server pribadi dan ringkasan di cloud akan
-                    dihapus permanen. Salinan di backup terenkripsi terhapus
-                    otomatis setelah masa retensi 30 hari. Ketik{" "}
-                    <code className="bh-mono font-semibold">HAPUS</code> untuk
-                    melanjutkan.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    <input
+              <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Hapus semua data permanen?</DialogTitle>
+                    <DialogDescription>
+                      Semua catatan di server pribadi dan ringkasan di cloud akan dihapus permanen. Salinan di backup terenkripsi terhapus otomatis setelah masa retensi 30 hari. Ketik{" "}
+                      <code className="font-mono font-semibold text-ink">HAPUS</code> untuk melanjutkan.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="mt-4 space-y-3">
+                    <Input
                       aria-label="Konfirmasi penghapusan data"
                       type="text"
                       value={confirmDeleteText}
                       onChange={(e) => setConfirmDeleteText(e.target.value)}
                       placeholder="Ketik HAPUS"
-                      className="bh-input max-w-xs"
                     />
-                    <button
-                      type="button"
-                      disabled={confirmDeleteText !== "HAPUS"}
-                      onClick={() => {
-                        setShowDeleteDialog(false);
-                        setConfirmDeleteText("");
-                        handleEnqueueCommand("delete_user_data", { confirmed: true });
-                      }}
-                      className="bh-btn bh-btn--danger"
-                    >
-                      Konfirmasi Hapus
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowDeleteDialog(false)}
-                      className="bh-btn"
-                    >
-                      Batal
-                    </button>
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setShowDeleteDialog(false);
+                          setConfirmDeleteText("");
+                        }}
+                      >
+                        Batal
+                      </Button>
+                      <Button
+                        variant="destructive-solid"
+                        disabled={confirmDeleteText !== "HAPUS"}
+                        onClick={() => {
+                          setShowDeleteDialog(false);
+                          setConfirmDeleteText("");
+                          handleEnqueueCommand("delete_user_data", { confirmed: true });
+                        }}
+                      >
+                        Konfirmasi Hapus
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              )}
-            </section>
+                </DialogContent>
+              </Dialog>
+            </Surface>
           </div>
         )}
       </main>
-
-      {/* Mobile 5-tab bottom navigation */}
-      <nav aria-label="Navigasi bawah" className="bh-bottom-nav">
-        {navItems.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            aria-current={tab === item.key ? "page" : undefined}
-            onClick={() => switchTab(item.key)}
-            className="bh-bottom-btn"
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
-        ))}
-      </nav>
+      </div>
     </div>
   );
 }

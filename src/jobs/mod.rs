@@ -8,7 +8,7 @@ use chrono::Utc;
 use teloxide::prelude::*;
 
 use crate::{
-    config::{AppState, allowed_users, google_health_oauth_config},
+    config::{AppState, allowed_users, google_health_oauth_config, whoop_oauth_config},
     convex::{ConvexClient, current_rss_bytes, execute_command, sync_settings_to_sqlite},
     crypto::generate_pkce_pair,
     db::{
@@ -133,8 +133,8 @@ pub async fn convex_worker_loop(state: Arc<AppState>) {
             }
         }
 
-        // Sinkronisasi berkala Google Health untuk user yang terhubung lewat web/dashboard
-        if last_bg_sync.elapsed() >= Duration::from_secs(300) {
+        // Sinkronisasi berkala Google Health & Whoop tiap 5 menit untuk user aktif
+        if last_bg_sync.elapsed() >= Duration::from_secs(60) {
             last_bg_sync = Instant::now();
             if let Ok(rows) = sqlx::query_as::<_, (i64, Option<i64>)>(
                 "SELECT user_id, last_synced_at FROM oauth_connections WHERE provider = 'google_health' AND status = 'active'",
@@ -176,6 +176,57 @@ pub async fn convex_worker_loop(state: Arc<AppState>) {
                                 "google_health",
                                 "connected",
                                 new_synced,
+                                None,
+                            )
+                            .await;
+                    }
+                }
+            }
+
+            if let Ok(whoop_rows) = sqlx::query_as::<_, (i64, Option<i64>)>(
+                "SELECT user_id, last_synced_at FROM oauth_connections WHERE provider = 'whoop' AND status = 'active'",
+            )
+            .fetch_all(&state.db)
+            .await
+            {
+                let now_ms = Utc::now().timestamp_millis();
+                for (raw_uid, prev_synced) in whoop_rows {
+                    let due = prev_synced
+                        .map(|ts| now_ms - ts >= 5 * 60 * 1000)
+                        .unwrap_or(true);
+                    if !due {
+                        continue;
+                    }
+                    let uid = UserId(raw_uid);
+                    if let Ok(_) = crate::providers::whoop::sync_whoop_for_user(
+                        &state.db,
+                        &state.http,
+                        state.master_key.as_ref(),
+                        uid,
+                    )
+                    .await
+                    {
+                        let _ = sqlx::query(
+                            "UPDATE oauth_connections SET last_synced_at = ? WHERE user_id = ? AND provider = 'whoop'",
+                        )
+                        .bind(now_ms)
+                        .bind(raw_uid)
+                        .execute(&state.db)
+                        .await;
+                        let _ = crate::convex::push_user_recent_summaries(
+                            &state.db,
+                            &state.http,
+                            config,
+                            uid,
+                            7,
+                        )
+                        .await;
+                        let _ = client
+                            .report_connection_status(
+                                raw_uid,
+                                "whoop",
+                                "connected",
+                                Some(now_ms),
                                 None,
                             )
                             .await;
@@ -239,11 +290,22 @@ async fn exchange_pkce_oauth_session(
         anyhow::bail!("PKCE verifier tidak ditemukan di VPS");
     };
 
-    if s.provider != "google_health" {
-        anyhow::bail!("Provider {} belum dikonfigurasi untuk penukaran OAuth", s.provider);
-    }
-    let Some((client_id, client_secret, redirect_uri)) = google_health_oauth_config() else {
-        anyhow::bail!("GOOGLE_HEALTH_CLIENT_ID / SECRET belum diisi");
+    let (token_url, client_id, client_secret, redirect_uri) = match s.provider.as_str() {
+        "google_health" => {
+            let Some((cid, csec, ruri)) = google_health_oauth_config() else {
+                anyhow::bail!("GOOGLE_HEALTH_CLIENT_ID / SECRET belum diisi");
+            };
+            ("https://oauth2.googleapis.com/token", cid, csec, ruri)
+        }
+        "whoop" => {
+            let Some((cid, csec, ruri)) = whoop_oauth_config() else {
+                anyhow::bail!("WHOOP_CLIENT_ID / WHOOP_CLIENT_SECRET belum diisi");
+            };
+            ("https://api.prod.whoop.com/oauth/oauth2/token", cid, csec, ruri)
+        }
+        other => {
+            anyhow::bail!("Provider {other} belum dikonfigurasi untuk penukaran OAuth");
+        }
     };
 
     let effective_redirect = s.redirect_uri.as_deref().unwrap_or(&redirect_uri);
@@ -259,7 +321,7 @@ async fn exchange_pkce_oauth_session(
 
     let resp = state
         .http
-        .post("https://oauth2.googleapis.com/token")
+        .post(token_url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(form_body)
         .send()
@@ -267,7 +329,7 @@ async fn exchange_pkce_oauth_session(
     if !resp.status().is_success() {
         let status = resp.status();
         let err_body = resp.text().await.unwrap_or_default();
-        anyhow::bail!("Google token exchange {status}: {err_body}");
+        anyhow::bail!("{} token exchange {status}: {err_body}", s.provider);
     }
     let json_val: serde_json::Value = resp.json().await?;
     let access_token = json_val
@@ -286,11 +348,11 @@ async fn exchange_pkce_oauth_session(
 
     if let Some(key) = state.master_key.as_ref() {
         let (ct_acc, nonce_acc) =
-            key.encrypt(access_token, &format!("{}:google_health:access_token", s.local_user_id))?;
+            key.encrypt(access_token, &format!("{}:{}:access_token", s.local_user_id, s.provider))?;
         if refresh_token.is_empty() {
             sqlx::query(
                 "INSERT INTO oauth_connections (user_id, provider, access_token_enc, refresh_token_enc, nonce_access, nonce_refresh, key_version, expires_at)
-                 VALUES (?, 'google_health', ?, NULL, ?, NULL, ?, ?)
+                 VALUES (?, ?, ?, NULL, ?, NULL, ?, ?)
                  ON CONFLICT(user_id, provider) DO UPDATE SET
                     access_token_enc = excluded.access_token_enc,
                     nonce_access = excluded.nonce_access,
@@ -300,6 +362,7 @@ async fn exchange_pkce_oauth_session(
                     status = 'active'",
             )
             .bind(s.local_user_id)
+            .bind(&s.provider)
             .bind(ct_acc)
             .bind(nonce_acc)
             .bind(key.version)
@@ -308,10 +371,10 @@ async fn exchange_pkce_oauth_session(
             .await?;
         } else {
             let (ct_ref, nonce_ref) =
-                key.encrypt(refresh_token, &format!("{}:google_health:refresh_token", s.local_user_id))?;
+                key.encrypt(refresh_token, &format!("{}:{}:refresh_token", s.local_user_id, s.provider))?;
             sqlx::query(
                 "INSERT INTO oauth_connections (user_id, provider, access_token_enc, refresh_token_enc, nonce_access, nonce_refresh, key_version, expires_at)
-                 VALUES (?, 'google_health', ?, ?, ?, ?, ?, ?)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(user_id, provider) DO UPDATE SET
                     access_token_enc = excluded.access_token_enc,
                     refresh_token_enc = excluded.refresh_token_enc,
@@ -324,6 +387,7 @@ async fn exchange_pkce_oauth_session(
                     status = 'active'",
             )
             .bind(s.local_user_id)
+            .bind(&s.provider)
             .bind(ct_acc)
             .bind(ct_ref)
             .bind(nonce_acc)
@@ -336,7 +400,7 @@ async fn exchange_pkce_oauth_session(
     } else if refresh_token.is_empty() {
         sqlx::query(
             "INSERT INTO oauth_connections (user_id, provider, legacy_access_token, legacy_refresh_token, expires_at)
-             VALUES (?, 'google_health', ?, '', ?)
+             VALUES (?, ?, ?, '', ?)
              ON CONFLICT(user_id, provider) DO UPDATE SET
                 legacy_access_token = excluded.legacy_access_token,
                 access_token_enc = NULL,
@@ -345,6 +409,7 @@ async fn exchange_pkce_oauth_session(
                 status = 'active'",
         )
         .bind(s.local_user_id)
+        .bind(&s.provider)
         .bind(access_token)
         .bind(expires_at)
         .execute(&state.db)
@@ -352,7 +417,7 @@ async fn exchange_pkce_oauth_session(
     } else {
         sqlx::query(
             "INSERT INTO oauth_connections (user_id, provider, legacy_access_token, legacy_refresh_token, expires_at)
-             VALUES (?, 'google_health', ?, ?, ?)
+             VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(user_id, provider) DO UPDATE SET
                 legacy_access_token = excluded.legacy_access_token,
                 legacy_refresh_token = excluded.legacy_refresh_token,
@@ -364,6 +429,7 @@ async fn exchange_pkce_oauth_session(
                 status = 'active'",
         )
         .bind(s.local_user_id)
+        .bind(&s.provider)
         .bind(access_token)
         .bind(refresh_token)
         .bind(expires_at)
@@ -377,13 +443,25 @@ async fn exchange_pkce_oauth_session(
         .await;
 
     let uid = crate::domain::UserId(s.local_user_id);
-    match crate::providers::google_health::sync_google_health_for_user(
-        &state.db,
-        &state.http,
-        state.master_key.as_ref(),
-        uid,
-    )
-    .await
+    let sync_result = match s.provider.as_str() {
+        "whoop" => crate::providers::whoop::sync_whoop_for_user(
+            &state.db,
+            &state.http,
+            state.master_key.as_ref(),
+            uid,
+        )
+        .await
+        .map(|_| ()),
+        _ => crate::providers::google_health::sync_google_health_for_user(
+            &state.db,
+            &state.http,
+            state.master_key.as_ref(),
+            uid,
+        )
+        .await
+        .map(|_| ()),
+    };
+    match sync_result
     {
         Ok(_) => {
             if let Some(cfg) = state.convex.as_ref() {
@@ -395,7 +473,7 @@ async fn exchange_pkce_oauth_session(
                 let _ = client
                     .report_connection_status(
                         s.local_user_id,
-                        "google_health",
+                        &s.provider,
                         "connected",
                         Some(Utc::now().timestamp_millis()),
                         None,
@@ -404,7 +482,7 @@ async fn exchange_pkce_oauth_session(
             }
         }
         Err(err) => {
-            log::warn!("Initial PKCE Google Health sync failed for user {uid}: {err:#}");
+            log::warn!("Initial PKCE {} sync failed for user {uid}: {err:#}", s.provider);
             if let Some(cfg) = state.convex.as_ref() {
                 let client = ConvexClient {
                     http: &state.http,
@@ -413,7 +491,7 @@ async fn exchange_pkce_oauth_session(
                 let _ = client
                     .report_connection_status(
                         s.local_user_id,
-                        "google_health",
+                        &s.provider,
                         "connected",
                         None,
                         Some(&err.to_string()),

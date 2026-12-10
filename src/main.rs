@@ -221,6 +221,53 @@ mod tests {
         assert!(msg.contains("~450 kkal"));
     }
 
+    #[test]
+    fn resolves_backdated_meal_dates_and_optimal_photo_size() {
+        use teloxide::types::{FileId, FileMeta, FileUniqueId, PhotoSize};
+
+        let now = Jakarta
+            .with_ymd_and_hms(2026, 12, 9, 20, 0, 0)
+            .single()
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            crate::domain::resolve_meal_local_date("nasi uduk tadi pagi", now, "Asia/Jakarta"),
+            NaiveDate::from_ymd_opt(2026, 12, 9).unwrap()
+        );
+        assert_eq!(
+            crate::domain::resolve_meal_local_date("kemarin makan nasi goreng", now, "Asia/Jakarta"),
+            NaiveDate::from_ymd_opt(2026, 12, 8).unwrap()
+        );
+        assert_eq!(
+            crate::domain::resolve_meal_local_date("2 hari lalu sate ayam", now, "Asia/Jakarta"),
+            NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
+        );
+
+        let make_photo = |id: &str, w: u32, h: u32| PhotoSize {
+            file: FileMeta {
+                id: FileId(id.to_owned()),
+                unique_id: FileUniqueId(id.to_owned()),
+                size: w * h,
+            },
+            width: w,
+            height: h,
+        };
+        let sizes = vec![
+            make_photo("thumb", 90, 90),
+            make_photo("small", 320, 240),
+            make_photo("medium", 800, 600),
+            make_photo("large", 1280, 960),
+        ];
+        assert_eq!(
+            crate::channels::telegram::select_optimal_photo(&sizes)
+                .unwrap()
+                .file
+                .id
+                .0,
+            "medium"
+        );
+    }
+
     #[tokio::test]
     async fn cleans_stale_pending_and_summarizes_today_and_week() {
         let db = setup_test_db().await;

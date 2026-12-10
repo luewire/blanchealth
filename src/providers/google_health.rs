@@ -1665,13 +1665,9 @@ pub async fn maybe_background_sync_google_health(
     let Some(last_synced_opt) = last_synced else {
         return;
     };
-    let tz_name = user_timezone(db, user_id).await.unwrap_or_else(|_| "Asia/Jakarta".to_owned());
-    let hour = hour_in_tz(now_utc, &tz_name);
-    let interval_ms = if (5..=7).contains(&hour) {
-        15 * 60 * 1000
-    } else {
-        60 * 60 * 1000
-    };
+    let _tz_name = user_timezone(db, user_id).await.unwrap_or_else(|_| "Asia/Jakarta".to_owned());
+    let _hour = hour_in_tz(now_utc, &_tz_name);
+    let interval_ms = 5 * 60 * 1000;
     let now_ms = now_utc.timestamp_millis();
     let due = last_synced_opt.is_none_or(|ts| now_ms - ts >= interval_ms);
     if due && let Err(err) = sync_google_health_for_user(db, http, master_key, user_id).await {

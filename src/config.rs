@@ -12,7 +12,7 @@ use crate::{
 pub const MAX_PHOTO_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 4 * 1024;
 pub const PENDING_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-pub const MAX_CONCURRENT_PHOTOS: usize = 2;
+pub const MAX_CONCURRENT_PHOTOS: usize = 4;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -77,4 +77,34 @@ pub fn google_health_oauth_config() -> Option<(String, String, String)> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "http://localhost".to_owned());
     Some((client_id, client_secret, redirect_uri))
+}
+
+pub fn whoop_oauth_config() -> Option<(String, String, String)> {
+    let client_id = env::var("WHOOP_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())?;
+    let client_secret = env::var("WHOOP_CLIENT_SECRET")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())?;
+    let redirect_uri = env::var("WHOOP_REDIRECT_URI")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://localhost".to_owned());
+    Some((client_id, client_secret, redirect_uri))
+}
+
+#[allow(dead_code)]
+pub fn garmin_agg_config() -> Option<(String, String)> {
+    let base_url = env::var("GARMIN_AGG_BASE_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())?;
+    let api_key = env::var("GARMIN_AGG_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())?;
+    Some((base_url, api_key))
 }
