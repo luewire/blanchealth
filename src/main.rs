@@ -1559,7 +1559,7 @@ mod tests {
             .unwrap();
         assert_eq!(saved_str.manual_protein_backup, Some(90.0));
 
-        // Simulasikan sesi latihan dari Google Health -> auto-adherence + total tidur Subuh 457 menit
+        // Simulasikan sesi latihan dari Google Health -> wearable tidak menimpa status latihan secara otomatis
         crate::db::upsert_activity_intensity(
             &db,
             uid,
@@ -1582,7 +1582,7 @@ mod tests {
         assert_eq!(summary.sleep_minutes, Some(457));
         assert_eq!(
             summary.workout_adherence_status.as_deref(),
-            Some("completed_wearable")
+            Some("planned")
         );
 
         // Toggle OFF -> target protein kembali ke 90.0 g!

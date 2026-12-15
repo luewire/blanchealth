@@ -616,9 +616,10 @@ fn move_item(
 fn upper_a_moves(eq: EquipmentProfile) -> Vec<PlannedMove> {
     match eq {
         EquipmentProfile::Gym => vec![
-            move_item("bench-press", "Barbell Bench Press", 3, "6–10 rep", "1–2 RIR", "2-1-2", "Turunkan bar terkontrol ke dada bawah, dorong penuh sambil buang napas."),
-            move_item("barbell-row", "Barbell Bent-Over Row", 3, "8–10 rep", "1–2 RIR", "2-1-2", "Jaga punggung netral 45°, tarik siku mengarah ke pinggul."),
-            move_item("overhead-press", "Overhead Shoulder Press", 3, "8–10 rep", "2 RIR", "2-0-2", "Kencangkan perut & glutes, dorong vertikal tanpa melengkungkan pinggang."),
+            move_item("machine-chest-press", "Machine Chest Press", 3, "8–12 rep", "1–2 RIR", "2-1-2", "Atur kursi sejajar dada tengah, dorong terkontrol tanpa mengunci siku."),
+            move_item("seated-row", "Seated Cable / Machine Row", 3, "8–12 rep", "1–2 RIR", "2-1-2", "Tarik pegangan ke arah perut bawah dengan merapatkan tulang belikat."),
+            move_item("lat-pulldown", "Lat Pulldown", 3, "8–12 rep", "1–2 RIR", "2-1-2", "Tarik palang ke dada atas, jaga bahu turun menjauhi telinga."),
+            move_item("machine-shoulder-press", "Machine Shoulder Press", 3, "8–12 rep", "2 RIR", "2-0-2", "Dorong vertikal stabil tanpa melengkungkan punggung bawah."),
             move_item("plank", "Forearm Plank", 3, "45 detik", "Terkontrol", "Tahan", "Tarik tulang rusuk ke bawah dan jaga garis lurus kepala–tumit."),
         ],
         EquipmentProfile::Dumbbell => vec![
@@ -639,10 +640,11 @@ fn upper_a_moves(eq: EquipmentProfile) -> Vec<PlannedMove> {
 fn lower_a_moves(eq: EquipmentProfile) -> Vec<PlannedMove> {
     match eq {
         EquipmentProfile::Gym => vec![
-            move_item("squat", "Barbell Back Squat", 3, "6–10 rep", "1–2 RIR", "3-1-1", "Turun terkontrol hingga paha minimal sejajar lantai, lutut searah ujung kaki."),
-            move_item("romanian-deadlift", "Romanian Deadlift", 3, "8–10 rep", "2 RIR", "3-1-1", "Dorong pinggul ke belakang hingga hamstring terasa meregang, bar dekat tulang kering."),
-            move_item("walking-lunge", "Walking Lunge", 3, "10 rep/kaki", "2 RIR", "2-0-2", "Langkah stabil, dorong naik menggunakan tumit dan telapak kaki depan."),
-            move_item("standing-calf-raise", "Standing Calf Raise", 3, "12–15 rep", "1 RIR", "2-1-2", "Tahan 1 detik di puncak jinjit dan regangkan penuh di bawah."),
+            move_item("leg-press", "Leg Press", 3, "8–12 rep", "1–2 RIR", "3-1-1", "Tekan penuh lewat telapak kaki, lutut searah ujung jari tanpa mengunci di atas."),
+            move_item("seated-leg-curl", "Seated Leg Curl", 3, "10–12 rep", "1–2 RIR", "2-1-2", "Tekuk lutut penuh untuk mengaktifkan hamstring dan tahan 1 detik di bawah."),
+            move_item("leg-extension", "Leg Extension", 3, "10–12 rep", "2 RIR", "2-1-2", "Luruskan lutut terkontrol tanpa menghentak dan turunkan perlahan."),
+            move_item("standing-calf-raise", "Calf Raise Machine", 3, "12–15 rep", "1 RIR", "2-1-2", "Tahan 1 detik di puncak jinjit dan regangkan penuh di bawah."),
+            move_item("dead-bug", "Dead Bug Core", 3, "10 rep/sisi", "Terkontrol", "2-1-2", "Tempelkan punggung bawah rapat ke lantai sepanjang gerakan."),
         ],
         EquipmentProfile::Dumbbell => vec![
             move_item("goblet-squat", "Dumbbell Goblet Squat", 3, "8–12 rep", "1–2 RIR", "3-1-1", "Pegang dumbbell rapat di depan dada, dada tegak dan turun dalam."),
@@ -662,9 +664,10 @@ fn lower_a_moves(eq: EquipmentProfile) -> Vec<PlannedMove> {
 fn full_body_moves(eq: EquipmentProfile) -> Vec<PlannedMove> {
     match eq {
         EquipmentProfile::Gym => vec![
-            move_item("incline-bench-press", "Incline Bench Press", 3, "8–12 rep", "1–2 RIR", "2-1-2", "Fokus dada atas & bahu depan dengan kontrol penuh."),
-            move_item("hip-thrust", "Barbell Hip Thrust", 3, "8–12 rep", "1–2 RIR", "2-1-2", "Kunci dagu sedikit masuk dan peras glutes di puncak gerakan."),
-            move_item("barbell-row", "Rowing / Pull Variation", 3, "10–12 rep", "1–2 RIR", "2-1-2", "Tarik menggunakan siku, hindari mengayun pinggang."),
+            move_item("leg-press", "Leg Press", 3, "10–12 rep", "1–2 RIR", "2-1-2", "Posisi kaki stabil selebar bahu, kontrol penuh fase turun."),
+            move_item("machine-chest-press", "Machine Chest Press", 3, "8–12 rep", "1–2 RIR", "2-1-2", "Fokus kontrol dada & bahu depan dengan rentang gerak nyaman."),
+            move_item("lat-pulldown", "Lat Pulldown", 3, "10–12 rep", "1–2 RIR", "2-1-2", "Tarik menggunakan siku ke arah pinggang, hindari mengayun badan."),
+            move_item("seated-leg-curl", "Seated Leg Curl", 3, "10–12 rep", "2 RIR", "2-1-2", "Jaga pinggul tetap menempel pada bantalan kursi."),
             move_item("dead-bug", "Dead Bug Core", 3, "10 rep/sisi", "Terkontrol", "2-1-2", "Stabilitas inti tanpa mengangkat punggung bawah."),
         ],
         EquipmentProfile::Dumbbell => vec![
@@ -763,6 +766,7 @@ fn recovery_mobility_moves() -> Vec<PlannedMove> {
 }
 
 /// Menghasilkan sesi terencana untuk tanggal tertentu berdasarkan mode, alat, dan pilihan readiness.
+/// Jadwal mengikuti pola 5 hari aktif + 2 hari istirahat/minggu (dapat disesuaikan pada mode pemula/kembali).
 pub fn planned_session_for_date(
     settings: &WorkoutSettingsRow,
     date: NaiveDate,
@@ -774,97 +778,106 @@ pub fn planned_session_for_date(
 
     let base = match settings.mode {
         WorkoutMode::Hybrid => match wd {
-            Weekday::Mon => PlannedSession {
+            Weekday::Tue => PlannedSession {
                 key: "hybrid_upper".to_owned(),
-                title: "Upper Body Strength".to_owned(),
+                title: "Upper Body Strength (Mesin)".to_owned(),
                 modality: "strength",
                 duration_minutes: 45,
                 water_bonus_ml: 400,
-                summary_id: "Fokus dorong & tarik tubuh atas (1–2 RIR). Jika ingin lari di hari yang sama, dahulukan beban atau beri jeda ~6 jam bila memungkinkan.".to_owned(),
+                summary_id: "Fokus dorong & tarik tubuh atas (1–2 RIR). Mesin membantu pemula mengontrol gerakan dengan aman.".to_owned(),
                 moves: upper_a_moves(eq),
             },
-            Weekday::Tue => PlannedSession {
-                key: "hybrid_interval_1_1".to_owned(),
-                title: if low_imp { "Interval Sepeda 1:1 (6 Putaran)".to_owned() } else { "Interval Lari 1:1 (Rotasi 8 Minggu)".to_owned() },
+            Weekday::Wed => PlannedSession {
+                key: "hybrid_quality_run".to_owned(),
+                title: if low_imp { "Interval Sepeda 1:1 (6 Putaran)".to_owned() } else { "Sesi Kualitas Lari: Interval 1:1 / Norwegian 4×4".to_owned() },
                 modality: "running",
-                duration_minutes: 27,
+                duration_minutes: 30,
                 water_bonus_ml: 450,
-                summary_id: "1 menit cepat terkendali (RPE 7/10, bukan sprint) + 1 menit jalan kaki, termasuk pemanasan 10 mnt & pendinginan 5 mnt.".to_owned(),
+                summary_id: "Maksimal 1 sesi interval keras/minggu (opsi Interval 1:1 untuk pemula/kembali atau Norwegian 4×4). Pilih Ringan bila lelah.".to_owned(),
                 moves: endurance_run_moves("interval_1_1", low_imp),
             },
             Weekday::Thu => PlannedSession {
                 key: "hybrid_lower".to_owned(),
-                title: "Lower Body & Core".to_owned(),
+                title: "Lower Body & Core (Mesin)".to_owned(),
                 modality: "strength",
                 duration_minutes: 45,
                 water_bonus_ml: 450,
-                summary_id: "Berjarak ~48 jam dari interval Selasa; penguatan paha depan, hamstring, glutes, dan betis.".to_owned(),
+                summary_id: "Penguatan paha depan, hamstring, glutes, betis, dan core dengan rentang gerak nyaman.".to_owned(),
                 moves: lower_a_moves(eq),
             },
-            Weekday::Fri if settings.days_per_week >= 5 => PlannedSession {
+            Weekday::Sat if settings.days_per_week >= 4 => PlannedSession {
                 key: "hybrid_easy_run".to_owned(),
-                title: if low_imp { "Kardio Mudah Zona 2".to_owned() } else { "Lari Mudah (Pace Ngobrol)".to_owned() },
+                title: if low_imp { "Kardio Mudah Zona 2".to_owned() } else { "Lari Mudah (Talk Test)".to_owned() },
                 modality: "running",
                 duration_minutes: 30,
                 water_bonus_ml: 400,
-                summary_id: "Pertahankan lari mudah benar-benar mudah untuk pemulihan & daya tahan aerobik.".to_owned(),
+                summary_id: "Pertahankan lari mudah benar-benar mudah (bisa bicara kalimat penuh) untuk adaptasi aerobik.".to_owned(),
                 moves: endurance_run_moves("easy", low_imp),
             },
-            Weekday::Sat => PlannedSession {
-                key: if settings.days_per_week >= 4 { "hybrid_full".to_owned() } else { "hybrid_endurance_sat".to_owned() },
-                title: if settings.days_per_week >= 4 { "Full Body Hypertrophy".to_owned() } else { "Easy Endurance Run".to_owned() },
-                modality: if settings.days_per_week >= 4 { "strength" } else { "running" },
-                duration_minutes: 45,
-                water_bonus_ml: 450,
-                summary_id: "Sesi penutup pekan untuk menggenapkan rentang praktis volume otot & kebugaran jantung.".to_owned(),
-                moves: if settings.days_per_week >= 4 { full_body_moves(eq) } else { endurance_run_moves("easy", low_imp) },
+            Weekday::Sun if settings.days_per_week >= 5 => PlannedSession {
+                key: "hybrid_full".to_owned(),
+                title: "Full Body Ringkas".to_owned(),
+                modality: "strength",
+                duration_minutes: 40,
+                water_bonus_ml: 400,
+                summary_id: "Sesi penutup pekan yang ringkas; tidak ada aturan jeda 6 jam wajib antara beban dan lari.".to_owned(),
+                moves: full_body_moves(eq),
             },
             _ => PlannedSession {
                 key: "rest_recovery".to_owned(),
-                title: "Pemulihan Aktif & Mobilitas".to_owned(),
+                title: "Istirahat & Pemulihan".to_owned(),
                 modality: "rest",
                 duration_minutes: 15,
                 water_bonus_ml: 0,
-                summary_id: "Hari pemulihan jaringan otot & glikogen. Jalan santai dan jaga target protein harian.".to_owned(),
+                summary_id: "Hari istirahat tetap dihitung dalam siklus 7 hari (5 aktif + 2 istirahat). Melewatkan sesi tidak menggeser jadwal.".to_owned(),
                 moves: recovery_mobility_moves(),
             },
         },
         WorkoutMode::Strength => match wd {
-            Weekday::Mon => PlannedSession {
+            Weekday::Tue => PlannedSession {
                 key: "str_upper_a".to_owned(),
-                title: "Upper Body A (Push & Pull)".to_owned(),
+                title: "Upper Body A (Push & Pull Mesin)".to_owned(),
                 modality: "strength",
-                duration_minutes: 50,
+                duration_minutes: 45,
                 water_bonus_ml: 400,
-                summary_id: "Hipertrofi dada, punggung, dan bahu pada tempo terkontrol (1–2 RIR) menuju rentang praktis 10–20 set/minggu.".to_owned(),
+                summary_id: "Hipertrofi dada, punggung, dan bahu pada tempo terkontrol (1–2 RIR) dengan gerakan mesin yang stabil.".to_owned(),
                 moves: upper_a_moves(eq),
             },
-            Weekday::Tue => PlannedSession {
+            Weekday::Wed => PlannedSession {
                 key: "str_lower_a".to_owned(),
                 title: "Lower Body A (Quad & Hamstring)".to_owned(),
                 modality: "strength",
-                duration_minutes: 50,
+                duration_minutes: 45,
                 water_bonus_ml: 450,
-                summary_id: "Fokus squat & hip-hinge dengan rentang gerak penuh untuk stimulasi mekanis maksimal.".to_owned(),
+                summary_id: "Fokus leg press, leg curl, dan leg extension untuk stimulasi kaki yang aman.".to_owned(),
                 moves: lower_a_moves(eq),
             },
             Weekday::Thu if settings.days_per_week >= 3 => PlannedSession {
                 key: "str_upper_b".to_owned(),
-                title: "Upper Body B (Hypertrophy)".to_owned(),
+                title: "Upper Body B (Variasi Tarik & Dorong)".to_owned(),
                 modality: "strength",
                 duration_minutes: 45,
                 water_bonus_ml: 400,
-                summary_id: "Frekuensi ke-2 tubuh atas minggu ini untuk distribusi set yang lebih segar.".to_owned(),
-                moves: full_body_moves(eq),
+                summary_id: "Frekuensi ke-2 tubuh atas minggu ini untuk distribusi volume yang nyaman.".to_owned(),
+                moves: upper_a_moves(eq),
             },
-            Weekday::Sat if settings.days_per_week >= 4 => PlannedSession {
+            Weekday::Fri if settings.days_per_week >= 4 => PlannedSession {
                 key: "str_lower_b".to_owned(),
-                title: "Lower Body & Posterior B".to_owned(),
+                title: "Lower Body & Core B".to_owned(),
                 modality: "strength",
-                duration_minutes: 50,
+                duration_minutes: 45,
                 water_bonus_ml: 450,
-                summary_id: "Penguatan rantai posterior, glutes, betis, dan stabilitas core.".to_owned(),
+                summary_id: "Penguatan paha, betis, dan stabilitas core dengan 1–2 RIR.".to_owned(),
                 moves: lower_a_moves(eq),
+            },
+            Weekday::Sat if settings.days_per_week >= 5 => PlannedSession {
+                key: "str_full_c".to_owned(),
+                title: "Full Body Ringkas / Kardio Ringan".to_owned(),
+                modality: "strength",
+                duration_minutes: 40,
+                water_bonus_ml: 400,
+                summary_id: "Pelengkap pekan yang fleksibel; utamakan konsistensi tanpa memaksakan kelelahan.".to_owned(),
+                moves: full_body_moves(eq),
             },
             _ => PlannedSession {
                 key: "rest_recovery".to_owned(),
@@ -872,7 +885,7 @@ pub fn planned_session_for_date(
                 modality: "rest",
                 duration_minutes: 15,
                 water_bonus_ml: 0,
-                summary_id: "Otot tumbuh saat istirahat. Fokus penuhi target protein 1,6 g/kg dan tidur 7–9 jam.".to_owned(),
+                summary_id: "Hari istirahat bagian dari pola 5 aktif + 2 istirahat. Fokus protein harian dan tidur cukup.".to_owned(),
                 moves: recovery_mobility_moves(),
             },
         },
@@ -883,26 +896,26 @@ pub fn planned_session_for_date(
                 modality: "running",
                 duration_minutes: 30,
                 water_bonus_ml: 500,
-                summary_id: "Maksimal 1 sesi keras per minggu (Interval 1:1 di Minggu 1–4, Norwegian 4×4 di Minggu 5 & 7). Pilih Ringan bila lelah/nyeri.".to_owned(),
-                moves: endurance_run_moves("interval_1_1", false),
+                summary_id: "Maksimal 1 sesi interval keras per minggu. Pemula/kembali cukup mulai dari Lari Mudah/Jalan atau Interval 1:1.".to_owned(),
+                moves: endurance_run_moves("interval_1_1", low_imp),
             },
-            Weekday::Thu => PlannedSession {
-                key: "run_easy_thu".to_owned(),
-                title: "Lari Mudah (20–35 Menit)".to_owned(),
+            Weekday::Wed => PlannedSession {
+                key: "run_easy_wed".to_owned(),
+                title: "Lari Mudah (Talk Test)".to_owned(),
                 modality: "running",
                 duration_minutes: 28,
                 water_bonus_ml: 400,
-                summary_id: "Intensitas ngobrol nyaman untuk adaptasi aerobik tanpa menumpuk beban.".to_owned(),
-                moves: endurance_run_moves("easy", false),
+                summary_id: "Intensitas ngobrol nyaman untuk adaptasi aerobik tanpa menumpuk kelelahan.".to_owned(),
+                moves: endurance_run_moves("easy", low_imp),
             },
-            Weekday::Fri if settings.days_per_week >= 4 => PlannedSession {
+            Weekday::Thu if settings.days_per_week >= 4 => PlannedSession {
                 key: "run_strength_prehab".to_owned(),
-                title: "Prehab Kaki & Core Pelari".to_owned(),
+                title: "Penguatan Pendukung Pelari".to_owned(),
                 modality: "strength",
-                duration_minutes: 25,
-                water_bonus_ml: 300,
-                summary_id: "Penguatan ringan betis, glutes, dan core untuk mencegah cedera overuse.".to_owned(),
-                moves: lower_a_moves(EquipmentProfile::Home),
+                duration_minutes: 30,
+                water_bonus_ml: 350,
+                summary_id: "Penguatan kaki, betis, dan core dengan mesin/beban ringan untuk mendukung daya tahan lari.".to_owned(),
+                moves: lower_a_moves(eq),
             },
             Weekday::Sat => PlannedSession {
                 key: "run_easy_sat".to_owned(),
@@ -910,8 +923,17 @@ pub fn planned_session_for_date(
                 modality: "running",
                 duration_minutes: 35,
                 water_bonus_ml: 500,
-                summary_id: "Lari mudah akhir pekan pace santai. Tambah cairan +500 ml di cuaca hangat.".to_owned(),
-                moves: endurance_run_moves("long", false),
+                summary_id: "Lari mudah akhir pekan pace santai (bisa bicara kalimat penuh).".to_owned(),
+                moves: endurance_run_moves("long", low_imp),
+            },
+            Weekday::Sun if settings.days_per_week >= 5 => PlannedSession {
+                key: "run_active_sun".to_owned(),
+                title: "Jalan Santai & Mobilitas Pelari".to_owned(),
+                modality: "recovery",
+                duration_minutes: 20,
+                water_bonus_ml: 200,
+                summary_id: "Aktivitas ringan melancarkan aliran darah sebelum hari istirahat Senin.".to_owned(),
+                moves: recovery_mobility_moves(),
             },
             _ => PlannedSession {
                 key: "rest_recovery".to_owned(),
@@ -919,7 +941,7 @@ pub fn planned_session_for_date(
                 modality: "rest",
                 duration_minutes: 15,
                 water_bonus_ml: 0,
-                summary_id: "Istirahat atau jalan santai menjaga jeda pemulihan antar sesi lari.".to_owned(),
+                summary_id: "Hari istirahat bagian dari siklus 5 aktif + 2 istirahat. Melewatkan sesi tidak menggeser hari berikutnya.".to_owned(),
                 moves: recovery_mobility_moves(),
             },
         },
@@ -967,7 +989,8 @@ pub fn planned_session_for_date(
     }
 }
 
-/// Mengevaluasi kepatuhan latihan hari ini (menggabungkan pilihan manual/readiness dengan deteksi otomatis Google Health/Fitbit).
+/// Mengambil status kepatuhan latihan hari ini tanpa menimpa status secara otomatis dari wearable.
+/// Data wearable dicatat terpisah sebagai konteks aktivitas agar rencana dan eksekusi tetap independen.
 pub async fn sync_and_get_adherence(
     db: &SqlitePool,
     user_id: UserId,
@@ -996,76 +1019,14 @@ pub async fn sync_and_get_adherence(
         .unwrap_or(ReadinessChoice::Full);
     let planned = planned_session_for_date(settings, date, readiness);
 
-    if let Some((_, _, _, ref status, ref src)) = existing
-        && (status == "completed_manual" || status == "completed_wearable")
-    {
+    if let Some((_, _, _, status, src)) = existing {
         return Ok(Some(AdherenceState {
             session_key: planned.key,
             session_title: planned.title,
             readiness_choice: readiness,
-            status: status.clone(),
-            completed_source: src.clone(),
+            status,
+            completed_source: src,
         }));
-    }
-
-    // Cek auto-detect dari activity_intensity_daily (Google Health / Fitbit)
-    if planned.modality != "rest" {
-        let act: Option<(String, i64, i64, Option<String>)> = sqlx::query_as(
-            "SELECT provider, moderate_minutes, vigorous_minutes, exercises_json
-             FROM activity_intensity_daily
-             WHERE user_id = ? AND local_date = ?
-               AND (exercises_json IS NOT NULL OR active_zone_minutes >= 20)
-             ORDER BY (exercises_json IS NOT NULL) DESC, active_zone_minutes DESC, updated_at DESC
-             LIMIT 1",
-        )
-        .bind(user_id)
-        .bind(local_date)
-        .fetch_optional(db)
-        .await?;
-
-        if let Some((provider, mod_min, vig_min, ex_json)) = act {
-            let has_matching_exercise = ex_json
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<Vec<ExerciseItem>>(raw).ok())
-                .is_some_and(|items| items.iter().any(|it| it.duration_minutes >= 12));
-            let has_run_azm = planned.modality == "running" && (mod_min + vig_min * 2) >= 25;
-
-            if has_matching_exercise || has_run_azm {
-                let now_ms = Utc::now().timestamp_millis();
-                sqlx::query(
-                    "INSERT INTO workout_adherence_logs (
-                        user_id, local_date, mode, session_key, session_title,
-                        readiness_choice, status, completed_source, completed_at, updated_at
-                     ) VALUES (?, ?, ?, ?, ?, ?, 'completed_wearable', ?, ?, ?)
-                     ON CONFLICT(user_id, local_date) DO UPDATE SET
-                        session_key = excluded.session_key,
-                        session_title = excluded.session_title,
-                        status = 'completed_wearable',
-                        completed_source = excluded.completed_source,
-                        completed_at = COALESCE(workout_adherence_logs.completed_at, excluded.completed_at),
-                        updated_at = excluded.updated_at",
-                )
-                .bind(user_id)
-                .bind(local_date)
-                .bind(settings.mode.as_str())
-                .bind(&planned.key)
-                .bind(&planned.title)
-                .bind(readiness.as_str())
-                .bind(&provider)
-                .bind(now_ms)
-                .bind(now_ms)
-                .execute(db)
-                .await?;
-
-                return Ok(Some(AdherenceState {
-                    session_key: planned.key,
-                    session_title: planned.title,
-                    readiness_choice: readiness,
-                    status: "completed_wearable".to_owned(),
-                    completed_source: Some(provider),
-                }));
-            }
-        }
     }
 
     Ok(Some(AdherenceState {
@@ -1516,10 +1477,10 @@ mod tests {
             days_per_week: 4,
             ..Default::default()
         };
-        let mon = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(); // Monday
-        let full = planned_session_for_date(&settings, mon, ReadinessChoice::Full);
-        let light = planned_session_for_date(&settings, mon, ReadinessChoice::Light);
-        let rec = planned_session_for_date(&settings, mon, ReadinessChoice::Recovery);
+        let tue = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(); // Tuesday (active in Hybrid)
+        let full = planned_session_for_date(&settings, tue, ReadinessChoice::Full);
+        let light = planned_session_for_date(&settings, tue, ReadinessChoice::Light);
+        let rec = planned_session_for_date(&settings, tue, ReadinessChoice::Recovery);
 
         assert_eq!(full.moves[0].sets, 3);
         assert_eq!(light.moves[0].sets, 2);
