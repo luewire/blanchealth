@@ -91,6 +91,24 @@ export default defineSchema({
     targetCalories: v.optional(v.number()),
     targetProteinGrams: v.optional(v.number()),
     targetWaterMl: v.optional(v.number()),
+    workoutProgramEnabled: v.optional(v.boolean()),
+    workoutProgramMode: v.optional(
+      v.union(
+        v.literal("hybrid"),
+        v.literal("strength"),
+        v.literal("endurance"),
+      ),
+    ),
+    workoutEquipment: v.optional(
+      v.union(v.literal("gym"), v.literal("dumbbell"), v.literal("home")),
+    ),
+    workoutDaysPerWeek: v.optional(v.number()),
+    workoutPreferLowImpact: v.optional(v.boolean()),
+    workoutProteinPerKg: v.optional(v.number()),
+    anchorWeightKg: v.optional(v.number()),
+    manualCaloriesBackup: v.optional(v.number()),
+    manualProteinBackup: v.optional(v.number()),
+    manualWaterBackup: v.optional(v.number()),
     sourcePriorities: v.array(
       v.object({
         metric: v.string(),
@@ -180,6 +198,8 @@ export default defineSchema({
       v.literal("refresh_config"),
       v.literal("log_water"),
       v.literal("log_weight"),
+      v.literal("log_workout_session"),
+      v.literal("import_wearable_rows"),
     ),
     payloadJson: v.string(),
     idempotencyKey: v.string(),
@@ -264,6 +284,11 @@ export default defineSchema({
     activeZoneMinutes: v.optional(v.number()),
     activityCaloriesKcal: v.optional(v.number()),
     exercisesSummary: v.optional(v.string()),
+    workoutSessionKey: v.optional(v.string()),
+    workoutSessionTitle: v.optional(v.string()),
+    workoutReadinessChoice: v.optional(v.string()),
+    workoutAdherenceStatus: v.optional(v.string()),
+    workoutCompletedSource: v.optional(v.string()),
     computedAt: v.number(),
   })
     .index("by_user_date", ["userId", "localDate"])
@@ -285,7 +310,17 @@ export default defineSchema({
     uptimeSec: v.number(),
     queueDepth: v.number(),
     memoryBytes: v.number(),
+    memoryLimitBytes: v.optional(v.number()),
     googleHealthClientId: v.optional(v.string()),
+    region: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    enabled: v.optional(v.boolean()),
+    tokenHash: v.optional(v.string()),
+    tokenPrefix: v.optional(v.string()),
+    registeredAt: v.optional(v.number()),
+    registeredBy: v.optional(v.id("users")),
     lastSeenAt: v.number(),
-  }).index("by_worker", ["workerId"]),
+  })
+    .index("by_worker", ["workerId"])
+    .index("by_token_hash", ["tokenHash"]),
 });

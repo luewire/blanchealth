@@ -7,6 +7,7 @@ mod db;
 mod domain;
 mod jobs;
 mod providers;
+mod workout;
 
 use std::{env, sync::Arc, time::Duration};
 
@@ -75,6 +76,7 @@ async fn main() -> Result<()> {
     let commands = vec![
         teloxide::types::BotCommand::new("today", "Ringkasan makanan hari ini"),
         teloxide::types::BotCommand::new("week", "Ringkasan 7 hari terakhir"),
+        teloxide::types::BotCommand::new("program", "Program olahraga & kesiapan harian"),
         teloxide::types::BotCommand::new("login", "Buat kode masuk dashboard web"),
         teloxide::types::BotCommand::new("water", "Catat minum air (ml)"),
         teloxide::types::BotCommand::new("weight", "Catat berat badan (kg)"),
@@ -989,6 +991,7 @@ mod tests {
                 rank: 1,
             }],
             updated_at: 12345,
+            ..Default::default()
         }];
         let max_ts = sync_settings_to_sqlite(&db, &remote).await.unwrap();
         assert_eq!(max_ts, 12345);
@@ -1444,5 +1447,156 @@ mod tests {
         let target = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
         let azm_map = crate::providers::google_health::parse_google_health_azm_rollup(&azm_payload);
         assert_eq!(azm_map.get(&target).copied(), Some(25));
+    }
+
+    #[tokio::test]
+    async fn workout_closed_loop_backup_restore_subuh_sleep_and_auto_adherence() {
+        use crate::domain::{Channel, ChannelRef, UserId};
+        use crate::workout::{
+            EquipmentProfile, WorkoutMode, WorkoutSettingsRow, load_workout_settings,
+            save_workout_settings_and_targets,
+        };
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::run_migrations_with_preflight(&db, None).await.unwrap();
+
+        let uid = crate::db::get_or_create_user_for_channel(
+            &db,
+            &ChannelRef {
+                channel: Channel::Telegram,
+                external_id: "777".to_owned(),
+                reply_target: None,
+            },
+            Some("Zen"),
+            1_700_000_000_000,
+            "Asia/Jakarta",
+        )
+        .await
+        .unwrap();
+        assert_eq!(uid, UserId(1));
+
+        // Target manual awal: 90 g protein, 2000 kkal
+        sqlx::query(
+            "INSERT INTO user_targets (user_id, target_calories, target_protein_grams, target_water_ml, updated_at)
+             VALUES (1, 2000.0, 90.0, 2000, 1000)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Catat berat badan 62.0 kg dari Fitbit/Google Health
+        let mon_ms = Jakarta
+            .with_ymd_and_hms(2026, 12, 14, 7, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        sqlx::query(
+            "INSERT INTO weight_logs (user_id, weight_kg, provider, source_id, recorded_at, local_date, tz)
+             VALUES (1, 62.0, 'google_health', 'w1', ?, '2026-12-14', 'Asia/Jakarta')",
+        )
+        .bind(mon_ms)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Catat tidur terbelah Subuh (6 jam + 1 jam 37 menit) + tidur siang 40 menit di hari yang sama
+        let s1_start = Jakarta.with_ymd_and_hms(2026, 12, 13, 22, 30, 0).unwrap().timestamp_millis();
+        let s1_end = Jakarta.with_ymd_and_hms(2026, 12, 14, 4, 30, 0).unwrap().timestamp_millis();
+        let s2_start = Jakarta.with_ymd_and_hms(2026, 12, 14, 5, 0, 0).unwrap().timestamp_millis();
+        let s2_end = Jakarta.with_ymd_and_hms(2026, 12, 14, 6, 37, 0).unwrap().timestamp_millis();
+        let nap_start = Jakarta.with_ymd_and_hms(2026, 12, 14, 14, 0, 0).unwrap().timestamp_millis();
+        let nap_end = Jakarta.with_ymd_and_hms(2026, 12, 14, 14, 40, 0).unwrap().timestamp_millis();
+
+        for (sid, st, en, dur) in [
+            ("sl-1", s1_start, s1_end, 360_i64),
+            ("sl-2", s2_start, s2_end, 97_i64),
+            ("sl-nap", nap_start, nap_end, 40_i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO sleep_records (user_id, provider, source_id, start_at, end_at, duration_minutes, synced_at, local_date, tz)
+                 VALUES (1, 'google_health', ?, ?, ?, ?, ?, '2026-12-14', 'Asia/Jakarta')",
+            )
+            .bind(sid)
+            .bind(st)
+            .bind(en)
+            .bind(dur)
+            .bind(mon_ms)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        // Toggle ON ke Hybrid -> protein otomatis menjadi round_5(62.0 * 1.6) = 100g, backup = 90g
+        let on_hybrid = WorkoutSettingsRow {
+            enabled: true,
+            mode: WorkoutMode::Hybrid,
+            equipment: EquipmentProfile::Dumbbell,
+            days_per_week: 4,
+            ..Default::default()
+        };
+        let saved = save_workout_settings_and_targets(&db, uid, on_hybrid, "2026-12-14", 2000)
+            .await
+            .unwrap();
+        assert_eq!(saved.anchor_weight_kg, Some(62.0));
+        assert_eq!(saved.manual_protein_backup, Some(90.0));
+
+        let active_prot: f64 = sqlx::query_scalar(
+            "SELECT target_protein_grams FROM user_targets WHERE user_id = 1",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(active_prot, 100.0);
+
+        // Pindah mode ke Strength (tetap ON) tidak boleh menimpa manual_protein_backup = 90.0!
+        let mut to_strength = load_workout_settings(&db, uid).await.unwrap();
+        to_strength.mode = WorkoutMode::Strength;
+        let saved_str = save_workout_settings_and_targets(&db, uid, to_strength, "2026-12-14", 3000)
+            .await
+            .unwrap();
+        assert_eq!(saved_str.manual_protein_backup, Some(90.0));
+
+        // Simulasikan sesi latihan dari Google Health -> auto-adherence + total tidur Subuh 457 menit
+        crate::db::upsert_activity_intensity(
+            &db,
+            uid,
+            "google_health",
+            "2026-12-14",
+            20,
+            25,
+            10,
+            45,
+            240.0,
+            Some("[{\"title\":\"Weights\",\"duration_minutes\":42,\"calories_kcal\":240,\"intensity\":\"Moderate\",\"modality\":\"strength\"}]"),
+            3500,
+        )
+        .await
+        .unwrap();
+
+        let summary = crate::db::recompute_daily_summary(&db, uid, "2026-12-14")
+            .await
+            .unwrap();
+        assert_eq!(summary.sleep_minutes, Some(457));
+        assert_eq!(
+            summary.workout_adherence_status.as_deref(),
+            Some("completed_wearable")
+        );
+
+        // Toggle OFF -> target protein kembali ke 90.0 g!
+        let mut turn_off = load_workout_settings(&db, uid).await.unwrap();
+        turn_off.enabled = false;
+        save_workout_settings_and_targets(&db, uid, turn_off, "2026-12-14", 4000)
+            .await
+            .unwrap();
+        let restored_prot: f64 = sqlx::query_scalar(
+            "SELECT target_protein_grams FROM user_targets WHERE user_id = 1",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(restored_prot, 90.0);
     }
 }

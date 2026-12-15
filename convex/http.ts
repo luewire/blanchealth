@@ -1,7 +1,7 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { verifyWorkerToken } from "./workerAuth";
+import { authenticateWorker, extractBearerToken } from "./workerAuth";
 
 const http = httpRouter();
 
@@ -69,10 +69,17 @@ http.route({
   path: "/worker/heartbeat",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
-    const body = await request.json();
+    if (!extractBearerToken(request)) return unauthorized();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return json({ error: "invalid_json" }, 400);
+    }
+    const workerId = String(body.workerId ?? "vps-1");
+    const auth = await authenticateWorker(ctx, request, { workerId });
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
+
     const res = await ctx.runMutation(internal.worker.recordHeartbeat, {
-      workerId: String(body.workerId ?? "vps-1"),
+      workerId,
       version: String(body.version ?? "0.1.0"),
       uptimeSec: Number(body.uptimeSec ?? 0),
       queueDepth: Number(body.queueDepth ?? 0),
@@ -89,10 +96,17 @@ http.route({
   path: "/worker/commands/claim",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
-    const body = await request.json();
+    if (!extractBearerToken(request)) return unauthorized();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return json({ error: "invalid_json" }, 400);
+    }
+    const workerId = String(body.workerId ?? "vps-1");
+    const auth = await authenticateWorker(ctx, request, { workerId });
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
+
     const cmd = await ctx.runMutation(internal.worker.claimCommand, {
-      workerId: String(body.workerId ?? "vps-1"),
+      workerId,
     });
     return json({ command: cmd });
   }),
@@ -102,7 +116,8 @@ http.route({
   path: "/worker/commands/complete",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.completeCommand, {
       commandId: body.commandId,
@@ -117,7 +132,8 @@ http.route({
   path: "/worker/settings",
   method: "GET",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const url = new URL(request.url);
     const sinceMs = Number(url.searchParams.get("sinceMs") ?? "0");
     const items = await ctx.runQuery(internal.worker.fetchSettingsSince, {
@@ -131,7 +147,8 @@ http.route({
   path: "/worker/login/confirm",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.confirmLoginCode, {
       code: String(body.code ?? ""),
@@ -147,7 +164,8 @@ http.route({
   path: "/worker/login/issue",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.issueTelegramLoginCode, {
       externalAuthId: String(body.externalAuthId ?? ""),
@@ -162,7 +180,8 @@ http.route({
   path: "/worker/link/verify",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.verifyLinkCode, {
       code: String(body.code ?? ""),
@@ -178,7 +197,8 @@ http.route({
   path: "/worker/secrets/pending",
   method: "GET",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const url = new URL(request.url);
     const uid = url.searchParams.get("localUserId");
     const items = await ctx.runQuery(internal.worker.fetchPendingSecrets, {
@@ -192,7 +212,8 @@ http.route({
   path: "/worker/secrets/report",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.reportSecretStatus, {
       secretId: body.secretId,
@@ -207,7 +228,8 @@ http.route({
   path: "/worker/summaries",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.pushDailySummary, {
       localUserId: Number(body.localUserId),
@@ -249,6 +271,82 @@ http.route({
         typeof body.exercisesSummary === "string"
           ? body.exercisesSummary
           : undefined,
+      workoutSessionKey:
+        typeof body.workoutSessionKey === "string"
+          ? body.workoutSessionKey
+          : undefined,
+      workoutSessionTitle:
+        typeof body.workoutSessionTitle === "string"
+          ? body.workoutSessionTitle
+          : undefined,
+      workoutReadinessChoice:
+        typeof body.workoutReadinessChoice === "string"
+          ? body.workoutReadinessChoice
+          : undefined,
+      workoutAdherenceStatus:
+        typeof body.workoutAdherenceStatus === "string"
+          ? body.workoutAdherenceStatus
+          : undefined,
+      workoutCompletedSource:
+        typeof body.workoutCompletedSource === "string"
+          ? body.workoutCompletedSource
+          : undefined,
+    });
+    return json(res);
+  }),
+});
+
+http.route({
+  path: "/worker/settings/workout",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
+    const body = await request.json();
+    const mode =
+      body.workoutProgramMode === "strength" ||
+      body.workoutProgramMode === "endurance"
+        ? body.workoutProgramMode
+        : "hybrid";
+    const eq =
+      body.workoutEquipment === "dumbbell" || body.workoutEquipment === "home"
+        ? body.workoutEquipment
+        : "gym";
+    const res = await ctx.runMutation(internal.worker.pushWorkoutSettings, {
+      localUserId: Number(body.localUserId),
+      workoutProgramEnabled: Boolean(body.workoutProgramEnabled),
+      workoutProgramMode: mode,
+      workoutEquipment: eq,
+      workoutDaysPerWeek: Number(body.workoutDaysPerWeek ?? 4),
+      workoutPreferLowImpact: Boolean(body.workoutPreferLowImpact),
+      workoutProteinPerKg: Number(body.workoutProteinPerKg ?? 1.6),
+      anchorWeightKg:
+        typeof body.anchorWeightKg === "number"
+          ? body.anchorWeightKg
+          : undefined,
+      manualCaloriesBackup:
+        typeof body.manualCaloriesBackup === "number"
+          ? body.manualCaloriesBackup
+          : undefined,
+      manualProteinBackup:
+        typeof body.manualProteinBackup === "number"
+          ? body.manualProteinBackup
+          : undefined,
+      manualWaterBackup:
+        typeof body.manualWaterBackup === "number"
+          ? body.manualWaterBackup
+          : undefined,
+      targetCalories:
+        typeof body.targetCalories === "number"
+          ? body.targetCalories
+          : undefined,
+      targetProteinGrams:
+        typeof body.targetProteinGrams === "number"
+          ? body.targetProteinGrams
+          : undefined,
+      targetWaterMl:
+        typeof body.targetWaterMl === "number" ? body.targetWaterMl : undefined,
+      updatedAt: Number(body.updatedAt ?? Date.now()),
     });
     return json(res);
   }),
@@ -258,7 +356,8 @@ http.route({
   path: "/worker/pkce/replenish",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.replenishPkcePool, {
       challenges: Array.isArray(body.challenges) ? body.challenges : [],
@@ -271,7 +370,8 @@ http.route({
   path: "/worker/oauth/verifying",
   method: "GET",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const sessions = await ctx.runQuery(
       internal.worker.claimVerifyingOAuthSessions,
       {},
@@ -284,7 +384,8 @@ http.route({
   path: "/worker/oauth/complete",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.completeOAuthSession, {
       sessionId: body.sessionId,
@@ -299,7 +400,8 @@ http.route({
   path: "/worker/connections/status",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.reportConnectionStatus, body);
     return json(res);
@@ -310,7 +412,8 @@ http.route({
   path: "/worker/channel-events/claim",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const events = await ctx.runMutation(internal.worker.claimChannelEvents, {});
     return json({ events });
   }),
@@ -320,7 +423,8 @@ http.route({
   path: "/worker/channel-events/complete",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.completeChannelEvent, {
       eventId: body.eventId,
@@ -334,7 +438,8 @@ http.route({
   path: "/worker/users/delete",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    if (!verifyWorkerToken(request)) return unauthorized();
+    const auth = await authenticateWorker(ctx, request);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const body = await request.json();
     const res = await ctx.runMutation(internal.worker.deleteUserCloudData, {
       localUserId: Number(body.localUserId),

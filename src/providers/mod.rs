@@ -193,7 +193,14 @@ pub async fn upsert_records(
                 let res = sqlx::query(
                     "INSERT INTO sleep_records (user_id, provider, source_id, raw_json, start_at, end_at, duration_minutes, synced_at, local_date, tz)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT(user_id, provider, source_id) DO NOTHING",
+                     ON CONFLICT(user_id, provider, source_id) DO UPDATE SET
+                        start_at = excluded.start_at,
+                        end_at = excluded.end_at,
+                        duration_minutes = excluded.duration_minutes,
+                        raw_json = excluded.raw_json,
+                        synced_at = excluded.synced_at,
+                        local_date = excluded.local_date,
+                        tz = excluded.tz",
                 )
                 .bind(user_id)
                 .bind(provider)

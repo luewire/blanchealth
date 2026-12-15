@@ -160,6 +160,33 @@ pub async fn pick_source(
     Ok(fallback)
 }
 
+/// Menghitung total tidur malam utuh untuk `(user_id, local_date)` sesuai `source_priorities`
+/// (menjumlahkan tidur terbelah Subuh & mengabaikan tidur siang pendek).
+pub async fn overnight_sleep_for_date(
+    db: &SqlitePool,
+    user_id: UserId,
+    local_date: &str,
+    tz_name: &str,
+) -> Result<(Option<i64>, Option<String>)> {
+    let Some(src) = pick_source(db, user_id, Metric::Sleep, local_date).await? else {
+        return Ok((None, None));
+    };
+    let segments: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT start_at, end_at, duration_minutes
+         FROM sleep_records
+         WHERE user_id = ? AND provider = ? AND local_date = ?
+         ORDER BY start_at ASC",
+    )
+    .bind(user_id)
+    .bind(&src)
+    .bind(local_date)
+    .fetch_all(db)
+    .await?;
+
+    let mins = crate::workout::compute_overnight_sleep_minutes(&segments, tz_name);
+    Ok((mins, mins.map(|_| src)))
+}
+
 #[allow(dead_code)]
 pub struct OAuthTokenPair {
     pub access_token: String,
@@ -459,28 +486,43 @@ pub async fn build_health_context(
     .bind(end_at)
     .fetch_one(db)
     .await?;
-    let latest_sleep: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT duration_minutes, end_at FROM sleep_records WHERE user_id = ? ORDER BY end_at DESC LIMIT 1",
+    let today_date = local_date_for_tz(now_utc, &tz_name).format("%Y-%m-%d").to_string();
+    let (today_sleep_mins, _) =
+        overnight_sleep_for_date(db, user_id, &today_date, &tz_name).await?;
+    let latest_sleep: Option<(String, i64)> = sqlx::query_as(
+        "SELECT local_date, end_at FROM sleep_records WHERE user_id = ? ORDER BY end_at DESC LIMIT 1",
     )
     .bind(user_id)
     .fetch_optional(db)
     .await?;
-    let sleep_text = latest_sleep
-        .map(|(mins, end_ms)| {
+    let sleep_text = if let Some(mins) = today_sleep_mins {
+        format!(
+            "{} jam {} menit hari ini [Status: {}]",
+            mins / 60,
+            mins % 60,
+            sleep_quality_assessment(mins).0
+        )
+    } else if let Some((sleep_date, end_ms)) = latest_sleep {
+        let (fallback_mins, _) =
+            overnight_sleep_for_date(db, user_id, &sleep_date, &tz_name).await?;
+        if let Some(mins) = fallback_mins {
             let end_str = Utc
                 .timestamp_millis_opt(end_ms)
                 .single()
                 .map(|dt| dt.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string())
-                .unwrap_or_else(|| "-".to_owned());
+                .unwrap_or_else(|| sleep_date);
             format!(
-                "{} jam {} menit [Status: {}] (bangun: {end_str})",
+                "{} jam {} menit [Status: {}] (terakhir sinkron: {end_str})",
                 mins / 60,
                 mins % 60,
                 sleep_quality_assessment(mins).0
             )
-        })
-        .unwrap_or_else(|| "Belum ada data tidur tersinkron.".to_owned());
-    let today_date = local_date_for_tz(now_utc, &tz_name).format("%Y-%m-%d").to_string();
+        } else {
+            "Belum ada data tidur tersinkron.".to_owned()
+        }
+    } else {
+        "Belum ada data tidur tersinkron.".to_owned()
+    };
     let steps_today: Option<i64> =
         if let Some(provider) = pick_source(db, user_id, Metric::Steps, &today_date).await? {
             sqlx::query_scalar(
@@ -497,11 +539,14 @@ pub async fn build_health_context(
     let steps_text = steps_today
         .map(|s| format!("{s} langkah"))
         .unwrap_or_else(|| "Belum ada data langkah hari ini.".to_owned());
+    let workout_ctx = crate::workout::build_workout_ai_context(db, user_id, &today_date)
+        .await
+        .unwrap_or_default();
     let timestamp = now_utc
         .with_timezone(&tz)
         .format("%Y-%m-%d %H:%M");
     Ok(format!(
-        "Waktu saat ini: {timestamp}\n\n[Data Hari Ini]\n{today}\n\n[Hidrasi Hari Ini]\n{water_ml} ml\n\n[Berat Badan Terakhir]\n{weight_text}\n\n[Data Wearable / Google Health]\nTidur terakhir: {sleep_text}\nLangkah hari ini: {steps_text}\n\n[Data 7 Hari Terakhir]\n{week}\n\n[Food Memory]\n{memory_text}"
+        "Waktu saat ini: {timestamp}\n\n[Data Hari Ini]\n{today}\n\n[Hidrasi Hari Ini]\n{water_ml} ml\n\n[Berat Badan Terakhir]\n{weight_text}\n\n[Data Wearable / Google Health]\nTidur terakhir: {sleep_text}\nLangkah hari ini: {steps_text}{workout_ctx}\n\n[Data 7 Hari Terakhir]\n{week}\n\n[Food Memory]\n{memory_text}"
     ))
 }
 
@@ -605,9 +650,21 @@ pub async fn evaluate_daily_report(
     }
 
     let summary = today_summary_at(db, user_id, now_utc).await?;
+    let totals = today_totals(db, user_id, now_utc).await?;
+    let (sleep_today_mins, _) =
+        overnight_sleep_for_date(db, user_id, &date_str, &tz_name).await?;
+    let workout_addon = crate::workout::daily_report_workout_addon(
+        db,
+        user_id,
+        &date_str,
+        totals[1],
+        sleep_today_mins,
+    )
+    .await?
+    .unwrap_or_default();
     Ok(DailyReportDecision::Send {
         idempotency_key,
-        message: format!("Laporan harian otomatis\n\n{summary}"),
+        message: format!("Laporan harian otomatis\n\n{summary}{workout_addon}"),
     })
 }
 
@@ -662,6 +719,14 @@ pub async fn log_weight(db: &SqlitePool, user_id: UserId, arg: &str) -> Result<S
     .bind(&tz_name)
     .execute(db)
     .await?;
+
+    let _ = crate::workout::maybe_reanchor_on_weight_change(
+        db,
+        user_id,
+        &local_date,
+        now_utc.timestamp_millis(),
+    )
+    .await;
 
     let diff_note = previous
         .map(|prev| {
@@ -749,15 +814,21 @@ pub async fn evaluate_morning_coach(
         return Ok(DailyReportDecision::AlreadySent);
     }
 
-    let sleep_today_mins: Option<i64> = sqlx::query_scalar(
-        "SELECT duration_minutes FROM sleep_records WHERE user_id = ? \
-         AND end_at >= ? AND end_at < ? ORDER BY end_at DESC LIMIT 1",
-    )
-    .bind(user_id)
-    .bind(today_start)
-    .bind(today_end)
-    .fetch_optional(db)
-    .await?;
+    let (mut sleep_today_mins, _) =
+        overnight_sleep_for_date(db, user_id, &date_str, &tz_name).await?;
+    if sleep_today_mins.is_none() {
+        // Fallback jika sleep_records lama belum mengisi local_date sesuai tz
+        let raw_segments: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT start_at, end_at, duration_minutes FROM sleep_records
+             WHERE user_id = ? AND end_at >= ? AND end_at < ? ORDER BY start_at ASC",
+        )
+        .bind(user_id)
+        .bind(today_start)
+        .bind(today_end)
+        .fetch_all(db)
+        .await?;
+        sleep_today_mins = crate::workout::compute_overnight_sleep_minutes(&raw_segments, &tz_name);
+    }
 
     // Hybrid rule: before 07:00 WIB, trigger only if today's sleep record is already synced.
     if hour < 7 && sleep_today_mins.is_none() {
@@ -838,6 +909,14 @@ pub async fn evaluate_morning_coach(
     } else {
         "fallback 07:00 WIB"
     };
+    let workout_line = crate::workout::morning_coach_workout_addon(
+        db,
+        user_id,
+        &date_str,
+        sleep_today_mins,
+    )
+    .await?
+    .unwrap_or_default();
     let sleep_focus = sleep_today_mins
         .map(|mins| sleep_quality_assessment(mins).1)
         .unwrap_or("catat makanan dan minum air (/water) agar ringkasan harian akurat.");
@@ -845,7 +924,7 @@ pub async fn evaluate_morning_coach(
         "Morning Coach ({date_str} · {mode_label})\n\n\
          • {sleep_line}\n\
          • {nutrition_line}\n\
-         • {weight_line}{target_line}\n\n\
+         • {weight_line}{target_line}{workout_line}\n\n\
          Fokus hari ini: {sleep_focus} Tanya kapan saja lewat /ask."
     );
     Ok(DailyReportDecision::Send {
@@ -899,6 +978,11 @@ pub struct DailySummaryRow {
     pub active_zone_minutes: Option<i64>,
     pub activity_calories_kcal: Option<f64>,
     pub exercises_summary: Option<String>,
+    pub workout_session_key: Option<String>,
+    pub workout_session_title: Option<String>,
+    pub workout_readiness_choice: Option<String>,
+    pub workout_adherence_status: Option<String>,
+    pub workout_completed_source: Option<String>,
 }
 
 /// Menghitung ulang ringkasan harian dari SQLite untuk `(user_id, local_date)`.
@@ -909,6 +993,9 @@ pub async fn recompute_daily_summary(
     user_id: UserId,
     local_date: &str,
 ) -> Result<DailySummaryRow> {
+    let tz_name = user_timezone(db, user_id)
+        .await
+        .unwrap_or_else(|_| "Asia/Jakarta".to_owned());
     let (kcal, protein, carbs, fat): (f64, f64, f64, f64) = sqlx::query_as(
         "SELECT COALESCE(SUM(calories_kcal), 0.0), COALESCE(SUM(protein_grams), 0.0),
                 COALESCE(SUM(carbohydrate_grams), 0.0), COALESCE(SUM(fat_grams), 0.0)
@@ -928,19 +1015,8 @@ pub async fn recompute_daily_summary(
     .fetch_one(db)
     .await?;
 
-    let sleep_source = pick_source(db, user_id, Metric::Sleep, local_date).await?;
-    let sleep_minutes: Option<i64> = if let Some(ref src) = sleep_source {
-        sqlx::query_scalar(
-            "SELECT duration_minutes FROM sleep_records WHERE user_id = ? AND provider = ? AND local_date = ? ORDER BY end_at DESC LIMIT 1",
-        )
-        .bind(user_id)
-        .bind(src)
-        .bind(local_date)
-        .fetch_optional(db)
-        .await?
-    } else {
-        None
-    };
+    let (sleep_minutes, sleep_source) =
+        overnight_sleep_for_date(db, user_id, local_date, &tz_name).await?;
 
     let steps_source = pick_source(db, user_id, Metric::Steps, local_date).await?;
     let steps: Option<i64> = if let Some(ref src) = steps_source {
@@ -975,7 +1051,8 @@ pub async fn recompute_daily_summary(
                 activity_calories_kcal, exercises_json
          FROM activity_intensity_daily
          WHERE user_id = ? AND local_date = ?
-         ORDER BY updated_at DESC LIMIT 1",
+         ORDER BY (exercises_json IS NOT NULL OR active_zone_minutes > 0) DESC, updated_at DESC
+         LIMIT 1",
     )
     .bind(user_id)
     .bind(local_date)
@@ -1001,6 +1078,13 @@ pub async fn recompute_daily_summary(
         None => (None, None, None, None, None, None),
     };
 
+    let workout_settings = crate::workout::load_workout_settings(db, user_id)
+        .await
+        .unwrap_or_default();
+    let adherence = crate::workout::sync_and_get_adherence(db, user_id, local_date, &workout_settings)
+        .await
+        .unwrap_or(None);
+
     Ok(DailySummaryRow {
         local_user_id: user_id.0,
         local_date: local_date.to_owned(),
@@ -1021,6 +1105,15 @@ pub async fn recompute_daily_summary(
         active_zone_minutes,
         activity_calories_kcal,
         exercises_summary,
+        workout_session_key: adherence.as_ref().map(|a| a.session_key.clone()),
+        workout_session_title: adherence.as_ref().map(|a| a.session_title.clone()),
+        workout_readiness_choice: adherence
+            .as_ref()
+            .map(|a| a.readiness_choice.as_str().to_owned()),
+        workout_adherence_status: adherence.as_ref().map(|a| a.status.clone()),
+        workout_completed_source: adherence
+            .as_ref()
+            .and_then(|a| a.completed_source.clone()),
     })
 }
 

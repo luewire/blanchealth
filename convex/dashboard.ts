@@ -202,6 +202,28 @@ export const getDashboardState = query({
       .withIndex("by_user_date", (q) => q.eq("userId", user._id))
       .order("desc")
       .take(14);
+    // Phase 0.5: Pastikan berat badan terakhir tidak hilang walau >14 hari belum menimbang
+    const recentForWeight = await ctx.db
+      .query("dailySummaries")
+      .withIndex("by_user_date", (q) => q.eq("userId", user._id))
+      .order("desc")
+      .take(90);
+    const latestWeightRow = recentForWeight.find(
+      (s) => typeof s.weightKg === "number" && s.weightKg > 0,
+    );
+    const latestKnownWeight = latestWeightRow
+      ? {
+          weightKg: latestWeightRow.weightKg!,
+          localDate: latestWeightRow.localDate,
+          source: latestWeightRow.weightSource,
+        }
+      : typeof settings?.anchorWeightKg === "number"
+        ? {
+            weightKg: settings.anchorWeightKg,
+            localDate: "",
+            source: "anchor",
+          }
+        : null;
     const heartbeats = await ctx.db.query("workerHeartbeats").take(5);
 
     return {
@@ -220,6 +242,7 @@ export const getDashboardState = query({
         : null,
       recentCommands,
       summaries: summaries.reverse(),
+      latestKnownWeight,
       workerHeartbeat: heartbeats[0] ?? null,
     };
   },
@@ -236,6 +259,24 @@ export const updateSettings = mutation({
     targetCalories: v.optional(v.number()),
     targetProteinGrams: v.optional(v.number()),
     targetWaterMl: v.optional(v.number()),
+    workoutProgramEnabled: v.optional(v.boolean()),
+    workoutProgramMode: v.optional(
+      v.union(
+        v.literal("hybrid"),
+        v.literal("strength"),
+        v.literal("endurance"),
+      ),
+    ),
+    workoutEquipment: v.optional(
+      v.union(v.literal("gym"), v.literal("dumbbell"), v.literal("home")),
+    ),
+    workoutDaysPerWeek: v.optional(v.number()),
+    workoutPreferLowImpact: v.optional(v.boolean()),
+    workoutProteinPerKg: v.optional(v.number()),
+    anchorWeightKg: v.optional(v.number()),
+    manualCaloriesBackup: v.optional(v.number()),
+    manualProteinBackup: v.optional(v.number()),
+    manualWaterBackup: v.optional(v.number()),
     sourcePriorities: v.array(
       v.object({
         metric: v.string(),
@@ -260,6 +301,36 @@ export const updateSettings = mutation({
       targetCalories: args.targetCalories,
       targetProteinGrams: args.targetProteinGrams,
       targetWaterMl: args.targetWaterMl,
+      ...(args.workoutProgramEnabled !== undefined
+        ? { workoutProgramEnabled: args.workoutProgramEnabled }
+        : {}),
+      ...(args.workoutProgramMode !== undefined
+        ? { workoutProgramMode: args.workoutProgramMode }
+        : {}),
+      ...(args.workoutEquipment !== undefined
+        ? { workoutEquipment: args.workoutEquipment }
+        : {}),
+      ...(args.workoutDaysPerWeek !== undefined
+        ? { workoutDaysPerWeek: args.workoutDaysPerWeek }
+        : {}),
+      ...(args.workoutPreferLowImpact !== undefined
+        ? { workoutPreferLowImpact: args.workoutPreferLowImpact }
+        : {}),
+      ...(args.workoutProteinPerKg !== undefined
+        ? { workoutProteinPerKg: args.workoutProteinPerKg }
+        : {}),
+      ...(args.anchorWeightKg !== undefined
+        ? { anchorWeightKg: args.anchorWeightKg }
+        : {}),
+      ...(args.manualCaloriesBackup !== undefined
+        ? { manualCaloriesBackup: args.manualCaloriesBackup }
+        : {}),
+      ...(args.manualProteinBackup !== undefined
+        ? { manualProteinBackup: args.manualProteinBackup }
+        : {}),
+      ...(args.manualWaterBackup !== undefined
+        ? { manualWaterBackup: args.manualWaterBackup }
+        : {}),
       sourcePriorities: args.sourcePriorities,
       updatedAt: now,
     };
@@ -287,6 +358,8 @@ export const enqueueCommand = mutation({
       v.literal("refresh_config"),
       v.literal("log_water"),
       v.literal("log_weight"),
+      v.literal("log_workout_session"),
+      v.literal("import_wearable_rows"),
     ),
     payloadJson: v.string(),
     idempotencyKey: v.string(),
@@ -592,6 +665,107 @@ export const importWearableSummaries = mutation({
       });
     }
 
+    if ((user.localUserId ?? 0) > 0 && recent.length > 0) {
+      await ctx.db.insert("commands", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        type: "import_wearable_rows",
+        payloadJson: JSON.stringify({ provider, rows: recent }),
+        idempotencyKey: `import_wearable_rows:${user._id}:${provider}:${now}`,
+        status: "pending",
+        attempts: 0,
+        maxAttempts: 3,
+        ttlExpiresAt: now + COMMAND_TTL_MS,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
     return { ok: true, importedCount: recent.length };
+  },
+});
+
+export const setWorkoutDayState = mutation({
+  args: {
+    externalAuthId: v.string(),
+    localDate: v.string(),
+    readiness: v.optional(
+      v.union(v.literal("full"), v.literal("light"), v.literal("recovery")),
+    ),
+    completed: v.optional(v.boolean()),
+    sessionKey: v.optional(v.string()),
+    sessionTitle: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx, args.externalAuthId);
+    const now = Date.now();
+    const existing = await ctx.db
+      .query("dailySummaries")
+      .withIndex("by_user_date", (q) =>
+        q.eq("userId", user._id).eq("localDate", args.localDate),
+      )
+      .unique();
+
+    const patch: Record<string, unknown> = { computedAt: now };
+    if (args.readiness !== undefined) {
+      patch.workoutReadinessChoice = args.readiness;
+    }
+    if (args.sessionKey !== undefined) {
+      patch.workoutSessionKey = args.sessionKey;
+    }
+    if (args.sessionTitle !== undefined) {
+      patch.workoutSessionTitle = args.sessionTitle;
+    }
+    if (args.completed === true) {
+      patch.workoutAdherenceStatus = "completed_manual";
+      patch.workoutCompletedSource = "web";
+    } else if (args.completed === false) {
+      patch.workoutAdherenceStatus = "planned";
+      patch.workoutCompletedSource = undefined;
+    }
+
+    if (existing) {
+      await ctx.db.patch(existing._id, patch);
+    } else {
+      await ctx.db.insert("dailySummaries", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        localDate: args.localDate,
+        caloriesKcal: 0,
+        proteinGrams: 0,
+        carbsGrams: 0,
+        fatGrams: 0,
+        waterMl: 0,
+        workoutReadinessChoice: args.readiness ?? "full",
+        workoutSessionKey: args.sessionKey,
+        workoutSessionTitle: args.sessionTitle,
+        workoutAdherenceStatus:
+          args.completed === true ? "completed_manual" : "planned",
+        workoutCompletedSource: args.completed === true ? "web" : undefined,
+        computedAt: now,
+      });
+    }
+
+    if ((user.localUserId ?? 0) > 0) {
+      await ctx.db.insert("commands", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        type: "log_workout_session",
+        payloadJson: JSON.stringify({
+          localDate: args.localDate,
+          readiness: args.readiness,
+          completed: args.completed,
+        }),
+        idempotencyKey: `log_workout_session:${user._id}:${args.localDate}:${now}`,
+        status: "pending",
+        attempts: 0,
+        maxAttempts: 3,
+        ttlExpiresAt: now + COMMAND_TTL_MS,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    return { ok: true };
   },
 });

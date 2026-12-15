@@ -1129,6 +1129,53 @@ pub struct ExerciseItem {
     pub duration_minutes: i64,
     pub calories_kcal: Option<i64>,
     pub intensity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modality: Option<String>,
+}
+
+pub fn classify_exercise_modality(raw_title: &str) -> &'static str {
+    let lower = raw_title.to_lowercase().replace('_', " ");
+    if [
+        "weight",
+        "strength",
+        "barbell",
+        "dumbbell",
+        "calisthenic",
+        "resistance",
+        "beban",
+        "gym",
+        "functional",
+        "circuit",
+        "crossfit",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        "strength"
+    } else if ["run", "jog", "treadmill", "sprint", "lari", "marathon"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        "running"
+    } else if [
+        "walk", "jalan", "cycl", "bike", "sepeda", "swim", "renang", "row", "elliptical", "hike",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        "cardio_low_impact"
+    } else if ["yoga", "stretch", "pilates", "mobility", "peregangan"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        "mobility"
+    } else {
+        "other"
+    }
 }
 
 pub fn parse_google_health_active_minutes(
@@ -1350,11 +1397,15 @@ pub fn parse_google_health_exercises(
             } else {
                 "Ringan".to_owned()
             };
+            let modality = Some(classify_exercise_modality(raw_title).to_owned());
             items.push(ExerciseItem {
                 title,
                 duration_minutes,
                 calories_kcal: kcal.map(|k| k.round() as i64),
                 intensity,
+                start_at: Some(ts),
+                end_at: end_ms,
+                modality,
             });
         }
     }

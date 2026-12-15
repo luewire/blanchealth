@@ -20,6 +20,8 @@ pub const ALLOWED_COMMAND_TYPES: &[&str] = &[
     "refresh_config",
     "log_water",
     "log_weight",
+    "log_workout_session",
+    "import_wearable_rows",
 ];
 
 #[derive(Clone)]
@@ -102,7 +104,7 @@ pub struct RemotePriority {
     pub rank: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSettings {
     pub local_user_id: i64,
@@ -114,6 +116,26 @@ pub struct RemoteSettings {
     pub target_calories: Option<f64>,
     pub target_protein_grams: Option<f64>,
     pub target_water_ml: Option<i64>,
+    #[serde(default)]
+    pub workout_program_enabled: Option<bool>,
+    #[serde(default)]
+    pub workout_program_mode: Option<String>,
+    #[serde(default)]
+    pub workout_equipment: Option<String>,
+    #[serde(default)]
+    pub workout_days_per_week: Option<i64>,
+    #[serde(default)]
+    pub workout_prefer_low_impact: Option<bool>,
+    #[serde(default)]
+    pub workout_protein_per_kg: Option<f64>,
+    #[serde(default)]
+    pub anchor_weight_kg: Option<f64>,
+    #[serde(default)]
+    pub manual_calories_backup: Option<f64>,
+    #[serde(default)]
+    pub manual_protein_backup: Option<f64>,
+    #[serde(default)]
+    pub manual_water_backup: Option<i64>,
     #[serde(default)]
     pub source_priorities: Vec<RemotePriority>,
     pub updated_at: i64,
@@ -498,6 +520,21 @@ impl<'a> ConvexClient<'a> {
             if let Some(v) = &s.exercises_summary {
                 obj.insert("exercisesSummary".to_owned(), serde_json::json!(v));
             }
+            if let Some(v) = &s.workout_session_key {
+                obj.insert("workoutSessionKey".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = &s.workout_session_title {
+                obj.insert("workoutSessionTitle".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = &s.workout_readiness_choice {
+                obj.insert("workoutReadinessChoice".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = &s.workout_adherence_status {
+                obj.insert("workoutAdherenceStatus".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = &s.workout_completed_source {
+                obj.insert("workoutCompletedSource".to_owned(), serde_json::json!(v));
+            }
         }
         self.http
             .post(format!("{}/worker/summaries", self.config.site_url))
@@ -556,6 +593,55 @@ impl<'a> ConvexClient<'a> {
             .post(format!("{}/worker/users/delete", self.config.site_url))
             .bearer_auth(&self.config.worker_token)
             .json(&serde_json::json!({ "localUserId": local_user_id }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn push_workout_settings(
+        &self,
+        local_user_id: i64,
+        ws: &crate::workout::WorkoutSettingsRow,
+        targets: (Option<f64>, Option<f64>, Option<i64>),
+    ) -> Result<()> {
+        let mut body = serde_json::json!({
+            "localUserId": local_user_id,
+            "workoutProgramEnabled": ws.enabled,
+            "workoutProgramMode": ws.mode.as_str(),
+            "workoutEquipment": ws.equipment.as_str(),
+            "workoutDaysPerWeek": ws.days_per_week,
+            "workoutPreferLowImpact": ws.prefer_low_impact,
+            "workoutProteinPerKg": ws.protein_g_per_kg,
+            "updatedAt": ws.updated_at,
+        });
+        if let Some(obj) = body.as_object_mut() {
+            if let Some(v) = ws.anchor_weight_kg {
+                obj.insert("anchorWeightKg".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = ws.manual_calories_backup {
+                obj.insert("manualCaloriesBackup".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = ws.manual_protein_backup {
+                obj.insert("manualProteinBackup".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = ws.manual_water_backup {
+                obj.insert("manualWaterBackup".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = targets.0 {
+                obj.insert("targetCalories".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = targets.1 {
+                obj.insert("targetProteinGrams".to_owned(), serde_json::json!(v));
+            }
+            if let Some(v) = targets.2 {
+                obj.insert("targetWaterMl".to_owned(), serde_json::json!(v));
+            }
+        }
+        self.http
+            .post(format!("{}/worker/settings/workout", self.config.site_url))
+            .bearer_auth(&self.config.worker_token)
+            .json(&body)
             .send()
             .await?
             .error_for_status()?;
@@ -676,6 +762,21 @@ pub async fn execute_command(
             }
 
             if any_ok {
+                let tz_name = user_timezone(db, user_id).await?;
+                let today_str = local_date_for_tz(chrono::Utc::now(), &tz_name)
+                    .format("%Y-%m-%d")
+                    .to_string();
+                if let Ok(true) = crate::workout::maybe_reanchor_on_weight_change(
+                    db,
+                    user_id,
+                    &today_str,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await
+                    && let Some(cfg) = convex
+                {
+                    let _ = push_user_workout_settings_to_convex(db, http, cfg, user_id).await;
+                }
                 if let Some(cfg) = convex {
                     push_user_recent_summaries(db, http, cfg, user_id, 7).await?;
                 }
@@ -737,7 +838,125 @@ pub async fn execute_command(
                 .ok_or_else(|| anyhow::anyhow!("payload log_weight butuh field kg"))?;
             let _ = crate::db::log_weight(db, user_id, &format!("{kg}")).await?;
             if let Some(cfg) = convex {
+                let _ = push_user_workout_settings_to_convex(db, http, cfg, user_id).await;
                 let _ = push_user_today_summary(db, http, cfg, user_id).await;
+            }
+        }
+        "log_workout_session" => {
+            let tz_name = user_timezone(db, user_id).await?;
+            let default_today = local_date_for_tz(chrono::Utc::now(), &tz_name)
+                .format("%Y-%m-%d")
+                .to_string();
+            let local_date = payload
+                .get("localDate")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&default_today);
+            let readiness = payload
+                .get("readiness")
+                .and_then(|v| v.as_str())
+                .map(crate::workout::ReadinessChoice::from_str_lossy);
+            let completed = payload.get("completed").and_then(|v| v.as_bool());
+            let _ = crate::workout::set_session_status_or_readiness(
+                db,
+                user_id,
+                local_date,
+                readiness,
+                completed,
+                "web",
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?;
+            if let Some(cfg) = convex {
+                let summary = recompute_daily_summary(db, user_id, local_date).await?;
+                let client = ConvexClient { http, config: cfg };
+                let _ = client.push_daily_summary(&summary).await;
+            }
+        }
+        "import_wearable_rows" => {
+            let provider = payload
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or("garmin_agg");
+            let tz_name = user_timezone(db, user_id).await?;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            if let Some(rows) = payload.get("rows").and_then(|v| v.as_array()) {
+                for r in rows {
+                    let Some(d) = r.get("localDate").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if let Some(steps) = r.get("steps").and_then(|v| v.as_i64()) {
+                        let _ = sqlx::query(
+                            "INSERT INTO activity_records (user_id, provider, source_id, local_date, tz, steps, synced_at)
+                             VALUES (?, ?, ?, ?, ?, ?, ?)
+                             ON CONFLICT(user_id, provider, source_id) DO UPDATE SET
+                                steps = excluded.steps, synced_at = excluded.synced_at",
+                        )
+                        .bind(user_id)
+                        .bind(provider)
+                        .bind(format!("csv-{d}"))
+                        .bind(d)
+                        .bind(&tz_name)
+                        .bind(steps)
+                        .bind(now_ms)
+                        .execute(db)
+                        .await;
+                    }
+                    if let Some(sleep_min) = r.get("sleepMinutes").and_then(|v| v.as_i64())
+                        && sleep_min > 0
+                    {
+                        let _ = sqlx::query(
+                            "INSERT INTO sleep_records (user_id, provider, source_id, start_at, end_at, duration_minutes, synced_at, local_date, tz)
+                             VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?)
+                             ON CONFLICT(user_id, provider, source_id) DO UPDATE SET
+                                duration_minutes = excluded.duration_minutes, synced_at = excluded.synced_at",
+                        )
+                        .bind(user_id)
+                        .bind(provider)
+                        .bind(format!("csv-sleep-{d}"))
+                        .bind(sleep_min)
+                        .bind(now_ms)
+                        .bind(d)
+                        .bind(&tz_name)
+                        .execute(db)
+                        .await;
+                    }
+                    if let Some(kg) = r.get("weightKg").and_then(|v| v.as_f64())
+                        && (20.0..=300.0).contains(&kg)
+                    {
+                        let rec_ms = chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                            .ok()
+                            .and_then(|nd| nd.and_hms_opt(7, 0, 0))
+                            .map(|ndt| ndt.and_utc().timestamp_millis())
+                            .unwrap_or(now_ms);
+                        let _ = sqlx::query(
+                            "INSERT INTO weight_logs (user_id, weight_kg, provider, source_id, recorded_at, local_date, tz)
+                             VALUES (?, ?, ?, ?, ?, ?, ?)
+                             ON CONFLICT(user_id, provider, source_id) DO UPDATE SET
+                                weight_kg = excluded.weight_kg",
+                        )
+                        .bind(user_id)
+                        .bind(kg)
+                        .bind(provider)
+                        .bind(format!("csv-weight-{d}"))
+                        .bind(rec_ms)
+                        .bind(d)
+                        .bind(&tz_name)
+                        .execute(db)
+                        .await;
+                    }
+                    let azm = r.get("activeZoneMinutes").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let act_kcal = r.get("activityCaloriesKcal").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    if azm > 0 || act_kcal > 0.0 {
+                        let _ = crate::db::upsert_activity_intensity(
+                            db, user_id, provider, d, 0, azm, 0, azm, act_kcal, None, now_ms,
+                        )
+                        .await;
+                    }
+                }
+                let today_str = local_date_for_tz(chrono::Utc::now(), &tz_name)
+                    .format("%Y-%m-%d")
+                    .to_string();
+                let _ = crate::workout::maybe_reanchor_on_weight_change(db, user_id, &today_str, now_ms).await;
             }
         }
         "validate_secret" => {
@@ -837,9 +1056,13 @@ pub async fn push_user_recent_summaries(
             SELECT local_date FROM meals WHERE user_id = ? AND status = 'confirmed' AND local_date >= ?
             UNION
             SELECT local_date FROM hydration_logs WHERE user_id = ? AND local_date >= ?
+            UNION
+            SELECT local_date FROM workout_adherence_logs WHERE user_id = ? AND local_date >= ?
          )
          ORDER BY local_date ASC",
     )
+    .bind(user_id)
+    .bind(&since_date)
     .bind(user_id)
     .bind(&since_date)
     .bind(user_id)
@@ -929,9 +1152,78 @@ pub async fn sync_settings_to_sqlite(
                 .await?;
             }
         }
+
+        if let Some(enabled) = s.workout_program_enabled {
+            let mode = s
+                .workout_program_mode
+                .as_deref()
+                .map(crate::workout::WorkoutMode::from_str_lossy)
+                .unwrap_or(crate::workout::WorkoutMode::Hybrid);
+            let eq = s
+                .workout_equipment
+                .as_deref()
+                .map(crate::workout::EquipmentProfile::from_str_lossy)
+                .unwrap_or(crate::workout::EquipmentProfile::Gym);
+            let days = s.workout_days_per_week.unwrap_or(4).clamp(2, 6);
+            let low_imp = s.workout_prefer_low_impact.unwrap_or(false);
+            let prot_mult = s.workout_protein_per_kg.unwrap_or(1.6).clamp(1.4, 2.2);
+
+            sqlx::query(
+                "INSERT INTO user_workout_settings (
+                    user_id, enabled, mode, equipment, days_per_week, prefer_low_impact,
+                    protein_g_per_kg, anchor_weight_kg, manual_calories_backup,
+                    manual_protein_backup, manual_water_backup, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    mode = excluded.mode,
+                    equipment = excluded.equipment,
+                    days_per_week = excluded.days_per_week,
+                    prefer_low_impact = excluded.prefer_low_impact,
+                    protein_g_per_kg = excluded.protein_g_per_kg,
+                    anchor_weight_kg = COALESCE(excluded.anchor_weight_kg, user_workout_settings.anchor_weight_kg),
+                    manual_calories_backup = COALESCE(excluded.manual_calories_backup, user_workout_settings.manual_calories_backup),
+                    manual_protein_backup = COALESCE(excluded.manual_protein_backup, user_workout_settings.manual_protein_backup),
+                    manual_water_backup = COALESCE(excluded.manual_water_backup, user_workout_settings.manual_water_backup),
+                    updated_at = excluded.updated_at",
+            )
+            .bind(s.local_user_id)
+            .bind(if enabled { 1_i64 } else { 0_i64 })
+            .bind(mode.as_str())
+            .bind(eq.as_str())
+            .bind(days)
+            .bind(if low_imp { 1_i64 } else { 0_i64 })
+            .bind(prot_mult)
+            .bind(s.anchor_weight_kg)
+            .bind(s.manual_calories_backup)
+            .bind(s.manual_protein_backup)
+            .bind(s.manual_water_backup)
+            .bind(s.updated_at)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
     }
     Ok(max_updated)
+}
+
+pub async fn push_user_workout_settings_to_convex(
+    db: &SqlitePool,
+    http: &reqwest::Client,
+    cfg: &ConvexWorkerConfig,
+    user_id: UserId,
+) -> Result<()> {
+    let ws = crate::workout::load_workout_settings(db, user_id).await?;
+    let targets: (Option<f64>, Option<f64>, Option<i64>) = sqlx::query_as(
+        "SELECT target_calories, target_protein_grams, target_water_ml FROM user_targets WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?
+    .unwrap_or((None, None, None));
+    let client = ConvexClient { http, config: cfg };
+    client.push_workout_settings(user_id.0, &ws, targets).await?;
+    Ok(())
 }
 
 pub fn current_rss_bytes() -> u64 {

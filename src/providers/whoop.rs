@@ -6,7 +6,7 @@ use crate::{
     config::whoop_oauth_config,
     crypto::MasterKey,
     db::{load_oauth_tokens_with_fallback, user_timezone},
-    domain::{UserId, local_date_for_tz},
+    domain::UserId,
     providers::{
         BoxFuture, CanonicalRecord, FetchPage, Metric, WearableProvider, record_sync_success,
         upsert_records,
@@ -73,9 +73,11 @@ impl<'a> WearableProvider for WhoopProvider<'a> {
                     let mut records = Vec::new();
                     if let Some(kg) = payload.get("weight_kilogram").and_then(|v| v.as_f64()) {
                         let now = Utc::now();
-                        let day = local_date_for_tz(now, tz_name).format("%Y-%m-%d").to_string();
+                        let _ = tz_name;
                         records.push(CanonicalRecord::Weight {
-                            source_id: Some(format!("whoop-body-{day}")),
+                            // Gunakan nilai berat sebagai bagian source_id agar berat profil statis
+                            // Whoop tidak membuat baris "zombie" baru setiap hari yang menimpa timbangan pintar.
+                            source_id: Some(format!("whoop-body-{kg:.2}")),
                             weight_kg: kg,
                             recorded_at: now.timestamp_millis(),
                             raw_json: raw,
@@ -101,6 +103,9 @@ pub fn parse_whoop_sleep(
         return out;
     };
     for r in records {
+        if r.get("nap").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
         let id = r
             .get("id")
             .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_owned)))
@@ -108,13 +113,29 @@ pub fn parse_whoop_sleep(
         let start_s = r.get("start").and_then(|v| v.as_str());
         let end_s = r.get("end").and_then(|v| v.as_str());
         if let (Some(s), Some(e)) = (start_s, end_s)
-            && !id.is_empty()
+            && !id.trim().is_empty()
             && let (Ok(sdt), Ok(edt)) = (
                 chrono::DateTime::parse_from_rfc3339(s),
                 chrono::DateTime::parse_from_rfc3339(e),
             )
         {
-            let mins = ((edt.timestamp_millis() - sdt.timestamp_millis()) / 60_000).max(0);
+            let stage_asleep_ms = r
+                .pointer("/score/stage_summary")
+                .and_then(|ss| {
+                    let light = ss.get("total_light_sleep_time_milli").and_then(|v| v.as_i64());
+                    let sws = ss.get("total_slow_wave_sleep_time_milli").and_then(|v| v.as_i64());
+                    let rem = ss.get("total_rem_sleep_time_milli").and_then(|v| v.as_i64());
+                    if let (Some(l), Some(sw), Some(rm)) = (light, sws, rem) {
+                        Some((l + sw + rm).max(0))
+                    } else {
+                        let in_bed = ss.get("total_in_bed_time_milli").and_then(|v| v.as_i64())?;
+                        let awake = ss.get("total_awake_time_milli").and_then(|v| v.as_i64()).unwrap_or(0);
+                        Some((in_bed - awake).max(0))
+                    }
+                });
+            let mins = stage_asleep_ms
+                .map(|ms| (ms / 60_000).max(0))
+                .unwrap_or_else(|| ((edt.timestamp_millis() - sdt.timestamp_millis()) / 60_000).max(0));
             out.push(CanonicalRecord::Sleep {
                 source_id: id,
                 start_at: sdt.timestamp_millis(),
@@ -216,21 +237,28 @@ pub async fn sync_whoop_for_user(
     let provider = WhoopProvider { http };
     let mut total = 0usize;
     for metric in [Metric::Sleep, Metric::Weight] {
-        let page = provider
-            .fetch_since(&access_token, metric, None, &tz_name)
+        let mut cursor: Option<String> = None;
+        for _ in 0..2 {
+            let page = provider
+                .fetch_since(&access_token, metric, cursor.as_deref(), &tz_name)
+                .await?;
+            let count = page.records.len();
+            upsert_records(db, user_id, "whoop", &tz_name, &page.records, now_ms).await?;
+            record_sync_success(
+                db,
+                user_id,
+                "whoop",
+                metric,
+                page.next_cursor.as_deref(),
+                now_ms,
+            )
             .await?;
-        let count = page.records.len();
-        upsert_records(db, user_id, "whoop", &tz_name, &page.records, now_ms).await?;
-        record_sync_success(
-            db,
-            user_id,
-            "whoop",
-            metric,
-            page.next_cursor.as_deref(),
-            now_ms,
-        )
-        .await?;
-        total += count;
+            total += count;
+            if page.next_cursor.is_none() || metric == Metric::Weight {
+                break;
+            }
+            cursor = page.next_cursor;
+        }
     }
     Ok(total)
 }

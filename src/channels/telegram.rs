@@ -361,9 +361,19 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
             let arg = text.strip_prefix("/weight").unwrap_or("").trim();
             let response = log_weight(&state.db, user_id, arg).await?;
             if let Some(cfg) = state.convex.as_ref() {
+                let _ = crate::convex::push_user_workout_settings_to_convex(&state.db, &state.http, cfg, user_id).await;
                 let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
             }
             reply(bot, message, &response).await?;
+            return Ok(());
+        }
+        Some("/program") => {
+            let arg = text.strip_prefix("/program").unwrap_or("").trim();
+            let (msg_text, keyboard) =
+                handle_program_telegram_command(state, user_id, arg).await?;
+            bot.send_message(message.chat.id, msg_text)
+                .reply_markup(keyboard)
+                .await?;
             return Ok(());
         }
         Some("/water") => {
@@ -475,9 +485,21 @@ pub async fn handle_message(bot: &Bot, message: &Message, state: &AppState) -> R
             {
                 log::warn!("push_user_today_summary failed for user {user_id}: {err:#}");
             }
-            let totals = today_totals(&state.db, user_id, Utc::now()).await?;
+            let now_utc = Utc::now();
+            let totals = today_totals(&state.db, user_id, now_utc).await?;
+            let rescue = crate::workout::post_meal_protein_rescue_tip(
+                &state.db,
+                user_id,
+                now_utc,
+                totals[0],
+                totals[1],
+            )
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
             format!(
-                "Tersimpan: {food}.\nTotal hari ini: ~{} kkal · protein {} g · karbohidrat {} g · lemak {} g.\nGunakan /today untuk detail atau /week untuk tren mingguan.",
+                "Tersimpan: {food}.\nTotal hari ini: ~{} kkal · protein {} g · karbohidrat {} g · lemak {} g.{rescue}\nGunakan /today untuk detail atau /week untuk tren mingguan.",
                 totals[0].round() as i64,
                 totals[1].round() as i64,
                 totals[2].round() as i64,
@@ -747,9 +769,21 @@ pub async fn handle_callback_query(
             if let Some(cfg) = state.convex.as_ref() {
                 let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
             }
-            let totals = today_totals(&state.db, user_id, Utc::now()).await?;
+            let now_utc = Utc::now();
+            let totals = today_totals(&state.db, user_id, now_utc).await?;
+            let rescue = crate::workout::post_meal_protein_rescue_tip(
+                &state.db,
+                user_id,
+                now_utc,
+                totals[0],
+                totals[1],
+            )
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
             format!(
-                "Tersimpan: {food}.\nTotal hari ini: ~{} kkal · protein {} g · karbohidrat {} g · lemak {} g.",
+                "Tersimpan: {food}.\nTotal hari ini: ~{} kkal · protein {} g · karbohidrat {} g · lemak {} g.{rescue}",
                 totals[0].round() as i64,
                 totals[1].round() as i64,
                 totals[2].round() as i64,
@@ -785,6 +819,23 @@ pub async fn handle_callback_query(
         )
     } else if data == "data:delete:cancel" {
         ("Penghapusan data dibatalkan.".to_owned(), true)
+    } else if let Some(prog_action) = data.strip_prefix("prog:") {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        let (msg_text, keyboard) =
+            handle_program_telegram_command(state, user_id, prog_action).await?;
+        if let Some(msg) = q.message.as_ref() {
+            let edited = bot
+                .edit_message_text(msg.chat().id, msg.id(), msg_text.clone())
+                .reply_markup(keyboard.clone())
+                .await;
+            if edited.is_err() {
+                let _ = bot
+                    .send_message(msg.chat().id, msg_text)
+                    .reply_markup(keyboard)
+                    .await;
+            }
+        }
+        return Ok(());
     } else if data == "cmd:today" {
         (today_summary(&state.db, user_id).await?, false)
     } else if data == "cmd:week" {
@@ -979,4 +1030,254 @@ async fn reply(bot: &Bot, message: &Message, text: &str) -> Result<()> {
     bot.send_message(message.chat.id, text.chars().take(4000).collect::<String>())
         .await?;
     Ok(())
+}
+
+async fn handle_program_telegram_command(
+    state: &AppState,
+    user_id: UserId,
+    raw_arg: &str,
+) -> Result<(String, InlineKeyboardMarkup)> {
+    use crate::workout::{
+        EquipmentProfile, ReadinessChoice, WorkoutMode, format_program_status_message,
+        load_workout_settings, save_workout_settings_and_targets,
+        set_session_status_or_readiness, sync_and_get_adherence,
+    };
+
+    let now_utc = Utc::now();
+    let now_ms = now_utc.timestamp_millis();
+    let tz_name = user_timezone(&state.db, user_id).await?;
+    let local_date = local_date_for_tz(now_utc, &tz_name)
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let mut settings = load_workout_settings(&state.db, user_id).await?;
+    let arg = raw_arg.trim().to_lowercase();
+    let mut changed_settings = false;
+    let mut changed_summary = false;
+
+    match arg.as_str() {
+        "" | "today" | "status" => {}
+        "on" | "aktif" => {
+            settings.enabled = true;
+            settings =
+                save_workout_settings_and_targets(&state.db, user_id, settings, &local_date, now_ms)
+                    .await?;
+            changed_settings = true;
+            changed_summary = true;
+        }
+        "off" | "nonaktif" => {
+            settings.enabled = false;
+            settings =
+                save_workout_settings_and_targets(&state.db, user_id, settings, &local_date, now_ms)
+                    .await?;
+            changed_settings = true;
+            changed_summary = true;
+        }
+        "done" | "selesai" => {
+            if !settings.enabled {
+                settings.enabled = true;
+                settings = save_workout_settings_and_targets(
+                    &state.db,
+                    user_id,
+                    settings,
+                    &local_date,
+                    now_ms,
+                )
+                .await?;
+                changed_settings = true;
+            }
+            let _ = set_session_status_or_readiness(
+                &state.db,
+                user_id,
+                &local_date,
+                None,
+                Some(true),
+                "telegram",
+                now_ms,
+            )
+            .await?;
+            changed_summary = true;
+        }
+        "undo" | "batal_selesai" => {
+            let _ = set_session_status_or_readiness(
+                &state.db,
+                user_id,
+                &local_date,
+                None,
+                Some(false),
+                "telegram",
+                now_ms,
+            )
+            .await?;
+            changed_summary = true;
+        }
+        "readiness:full" | "penuh" => {
+            let _ = set_session_status_or_readiness(
+                &state.db,
+                user_id,
+                &local_date,
+                Some(ReadinessChoice::Full),
+                None,
+                "telegram",
+                now_ms,
+            )
+            .await?;
+            changed_summary = true;
+        }
+        "readiness:light" | "ringan" => {
+            let _ = set_session_status_or_readiness(
+                &state.db,
+                user_id,
+                &local_date,
+                Some(ReadinessChoice::Light),
+                None,
+                "telegram",
+                now_ms,
+            )
+            .await?;
+            changed_summary = true;
+        }
+        "readiness:recovery" | "pemulihan" => {
+            let _ = set_session_status_or_readiness(
+                &state.db,
+                user_id,
+                &local_date,
+                Some(ReadinessChoice::Recovery),
+                None,
+                "telegram",
+                now_ms,
+            )
+            .await?;
+            changed_summary = true;
+        }
+        other => {
+            if let Some(m) = WorkoutMode::parse_exact(other.strip_prefix("mode:").unwrap_or(other))
+            {
+                settings.enabled = true;
+                settings.mode = m;
+                settings = save_workout_settings_and_targets(
+                    &state.db,
+                    user_id,
+                    settings,
+                    &local_date,
+                    now_ms,
+                )
+                .await?;
+                changed_settings = true;
+                changed_summary = true;
+            } else if let Some(eq) =
+                EquipmentProfile::parse_exact(other.strip_prefix("eq:").unwrap_or(other))
+            {
+                settings.equipment = eq;
+                settings = save_workout_settings_and_targets(
+                    &state.db,
+                    user_id,
+                    settings,
+                    &local_date,
+                    now_ms,
+                )
+                .await?;
+                changed_settings = true;
+                changed_summary = true;
+            }
+        }
+    }
+
+    if let Some(cfg) = state.convex.as_ref() {
+        if changed_settings {
+            let _ = crate::convex::push_user_workout_settings_to_convex(
+                &state.db,
+                &state.http,
+                cfg,
+                user_id,
+            )
+            .await;
+        }
+        if changed_summary {
+            let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
+        }
+    }
+
+    let (sleep_mins, _) =
+        crate::db::overnight_sleep_for_date(&state.db, user_id, &local_date, &tz_name).await?;
+    let adh = sync_and_get_adherence(&state.db, user_id, &local_date, &settings).await?;
+    let body = format_program_status_message(&settings, &local_date, adh.as_ref(), sleep_mins);
+    let keyboard = program_inline_keyboard(&settings, adh.as_ref());
+    Ok((body, keyboard))
+}
+
+fn program_inline_keyboard(
+    settings: &crate::workout::WorkoutSettingsRow,
+    adh: Option<&crate::workout::AdherenceState>,
+) -> InlineKeyboardMarkup {
+    use crate::workout::{EquipmentProfile, ReadinessChoice, WorkoutMode};
+
+    if !settings.enabled {
+        return InlineKeyboardMarkup::new(vec![
+            vec![
+                InlineKeyboardButton::callback("Aktifkan: Hybrid", "prog:mode:hybrid"),
+                InlineKeyboardButton::callback("Aktifkan: Otot", "prog:mode:strength"),
+                InlineKeyboardButton::callback("Aktifkan: Lari", "prog:mode:endurance"),
+            ],
+        ]);
+    }
+
+    let mode_btn = |m: WorkoutMode, label: &str| {
+        let prefix = if settings.mode == m { "• " } else { "" };
+        InlineKeyboardButton::callback(
+            format!("{prefix}{label}"),
+            format!("prog:mode:{}", m.as_str()),
+        )
+    };
+    let eq_btn = |e: EquipmentProfile, label: &str| {
+        let prefix = if settings.equipment == e { "• " } else { "" };
+        InlineKeyboardButton::callback(
+            format!("{prefix}{label}"),
+            format!("prog:eq:{}", e.as_str()),
+        )
+    };
+    let readiness = adh
+        .map(|a| a.readiness_choice)
+        .unwrap_or(ReadinessChoice::Full);
+    let r_btn = |r: ReadinessChoice, label: &str| {
+        let prefix = if readiness == r { "• " } else { "" };
+        InlineKeyboardButton::callback(
+            format!("{prefix}{label}"),
+            format!("prog:readiness:{}", r.as_str()),
+        )
+    };
+
+    let is_completed = adh.is_some_and(|a| {
+        a.status == "completed_manual" || a.status == "completed_wearable"
+    });
+    let action_row = if is_completed {
+        vec![
+            InlineKeyboardButton::callback("↩️ Batalkan Selesai", "prog:undo"),
+            InlineKeyboardButton::callback("Matikan Program", "prog:off"),
+        ]
+    } else {
+        vec![
+            InlineKeyboardButton::callback("✅ Tandai Selesai Hari Ini", "prog:done"),
+            InlineKeyboardButton::callback("Matikan", "prog:off"),
+        ]
+    };
+
+    InlineKeyboardMarkup::new(vec![
+        vec![
+            mode_btn(WorkoutMode::Hybrid, "Hybrid"),
+            mode_btn(WorkoutMode::Strength, "Otot"),
+            mode_btn(WorkoutMode::Endurance, "Lari"),
+        ],
+        vec![
+            eq_btn(EquipmentProfile::Gym, "Gym"),
+            eq_btn(EquipmentProfile::Dumbbell, "Dumbbell"),
+            eq_btn(EquipmentProfile::Home, "Rumah"),
+        ],
+        vec![
+            r_btn(ReadinessChoice::Full, "Penuh"),
+            r_btn(ReadinessChoice::Light, "Ringan"),
+            r_btn(ReadinessChoice::Recovery, "Pemulihan"),
+        ],
+        action_row,
+    ])
 }
