@@ -946,7 +946,11 @@ export const logMusculoSession = mutation({
       };
     } else if (status === "light") {
       const lightKind =
-        args.lightKind === "mobilitas" ? "mobilitas" : "jalan_santai";
+        args.lightKind === "mobilitas"
+          ? "mobilitas"
+          : args.lightKind === "easy_run_5k"
+            ? "easy_run_5k"
+            : "jalan_santai";
       const dur = Math.max(0, Math.round(args.duration ?? 0));
       const rpe = dur > 0 ? Math.min(10, Math.max(1, Math.round(args.rpe ?? 3))) : 0;
       const load = dur * rpe;
@@ -979,8 +983,15 @@ export const logMusculoSession = mutation({
         exercisesActual: [],
         notes,
       };
-      sessionKey = "musculo_light";
-      sessionTitle = `Musculo Gym · ${lightKind === "mobilitas" ? "Mobilitas" : "Jalan Santai"} (${dur} mnt)`;
+      sessionKey =
+        lightKind === "easy_run_5k" ? "musculo_easy_5k" : "musculo_light";
+      const kindTitle =
+        lightKind === "mobilitas"
+          ? "Mobilitas"
+          : lightKind === "easy_run_5k"
+            ? "Easy Run 5K"
+            : "Jalan Santai";
+      sessionTitle = `Musculo Gym · ${kindTitle} (${dur} mnt)`;
       readinessChoice =
         soreness === "agak_pegal"
           ? "light"

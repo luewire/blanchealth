@@ -132,6 +132,7 @@ fn norm_status(raw: &str) -> &'static str {
 
 fn norm_light_kind(raw: Option<&str>) -> &'static str {
     match raw.unwrap_or("").trim().to_lowercase().as_str() {
+        "easy_run_5k" | "easy_5k" | "5k" => "easy_run_5k",
         "jalan_santai" | "jalan" => "jalan_santai",
         "mobilitas" | "mobility" => "mobilitas",
         _ => "none",
@@ -858,13 +859,17 @@ pub fn musculo_log_to_adherence(log: &MusculoLogRow) -> AdherenceState {
             "Musculo Gym · Rest Penuh".to_owned(),
         ),
         "light" => {
-            let kind = if log.light_kind == "mobilitas" {
-                "Mobilitas"
-            } else {
-                "Jalan Santai"
+            let kind = match log.light_kind.as_str() {
+                "mobilitas" => "Mobilitas",
+                "easy_run_5k" => "Easy Run 5K",
+                _ => "Jalan Santai",
             };
             (
-                "musculo_light".to_owned(),
+                if log.light_kind == "easy_run_5k" {
+                    "musculo_easy_5k".to_owned()
+                } else {
+                    "musculo_light".to_owned()
+                },
                 format!("Musculo Gym · {kind} ({} mnt)", log.duration),
             )
         }
@@ -1004,10 +1009,10 @@ pub async fn daily_report_addon(
         }
         Some(ref log) if log.status == "light" => format!(
             "Aktivitas Ringan ({}, {} mnt, RPE {}, skor beban {}, +{} mnt aerobik).",
-            if log.light_kind == "mobilitas" {
-                "Mobilitas"
-            } else {
-                "Jalan santai"
+            match log.light_kind.as_str() {
+                "mobilitas" => "Mobilitas",
+                "easy_run_5k" => "Easy Run 5K",
+                _ => "Jalan santai",
             },
             log.duration,
             log.rpe,
