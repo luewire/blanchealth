@@ -320,6 +320,10 @@ http.route({
       workoutDaysPerWeek: Number(body.workoutDaysPerWeek ?? 4),
       workoutPreferLowImpact: Boolean(body.workoutPreferLowImpact),
       workoutProteinPerKg: Number(body.workoutProteinPerKg ?? 1.6),
+      runningFamiliar:
+        typeof body.runningFamiliar === "boolean"
+          ? body.runningFamiliar
+          : undefined,
       anchorWeightKg:
         typeof body.anchorWeightKg === "number"
           ? body.anchorWeightKg

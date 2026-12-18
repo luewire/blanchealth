@@ -142,6 +142,7 @@ pub async fn verify_after_0006(db: &SqlitePool, snapshot: Pre0006Snapshot) -> Re
 /// Jalankan migrasi secara bertahap agar pre-flight dan verifikasi `0006` selalu berjalan.
 pub async fn run_migrations_with_preflight(db: &SqlitePool, db_path: Option<&str>) -> Result<()> {
     // Jika 0005 belum terpasang, jalankan migrasi sampai 0005 dulu agar preflight 0006 bisa cek backfill.
+    // Termasuk migrasi 0010 (Musculo Gym admin-only).
     let migrator = sqlx::migrate!("./migrations");
     if !has_migration_applied(db, 5).await? {
         // Jalankan 0001..=0005 secara normal jika belum ada, atau jalankan semua jika fresh DB.

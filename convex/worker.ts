@@ -233,10 +233,19 @@ export const recordHeartbeat = internalMutation({
 export const fetchSettingsSince = internalQuery({
   args: { sinceMs: v.number() },
   handler: async (ctx, { sinceMs }) => {
-    return await ctx.db
+    const rows = await ctx.db
       .query("settings")
       .withIndex("by_updated_at", (q) => q.gt("updatedAt", sinceMs))
       .take(100);
+    return await Promise.all(
+      rows.map(async (row) => {
+        const user = await ctx.db.get(row.userId);
+        return {
+          ...row,
+          isAdmin: user?.role === "admin",
+        };
+      }),
+    );
   },
 });
 
@@ -434,6 +443,7 @@ export const pushWorkoutSettings = internalMutation({
     workoutDaysPerWeek: v.number(),
     workoutPreferLowImpact: v.boolean(),
     workoutProteinPerKg: v.number(),
+    runningFamiliar: v.optional(v.boolean()),
     anchorWeightKg: v.optional(v.number()),
     manualCaloriesBackup: v.optional(v.number()),
     manualProteinBackup: v.optional(v.number()),
@@ -462,6 +472,9 @@ export const pushWorkoutSettings = internalMutation({
       workoutDaysPerWeek: args.workoutDaysPerWeek,
       workoutPreferLowImpact: args.workoutPreferLowImpact,
       workoutProteinPerKg: args.workoutProteinPerKg,
+      ...(args.runningFamiliar !== undefined
+        ? { runningFamiliar: args.runningFamiliar }
+        : {}),
       ...(args.anchorWeightKg !== undefined
         ? { anchorWeightKg: args.anchorWeightKg }
         : {}),
@@ -886,6 +899,7 @@ export const deleteUserCloudData = internalMutation({
       "oauthSessions",
       "commands",
       "dailySummaries",
+      "musculoGymLogs",
     ] as const;
 
     for (const table of tables) {

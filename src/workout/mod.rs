@@ -9,6 +9,8 @@ use crate::{
     providers::{Metric, google_health::ExerciseItem},
 };
 
+pub mod musculo;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkoutMode {
@@ -141,6 +143,8 @@ pub struct WorkoutSettingsRow {
     pub manual_calories_backup: Option<f64>,
     pub manual_protein_backup: Option<f64>,
     pub manual_water_backup: Option<i64>,
+    pub musculo_admin_mode: bool,
+    pub running_familiar: bool,
     pub updated_at: i64,
 }
 
@@ -157,6 +161,8 @@ impl Default for WorkoutSettingsRow {
             manual_calories_backup: None,
             manual_protein_backup: None,
             manual_water_backup: None,
+            musculo_admin_mode: false,
+            running_familiar: false,
             updated_at: 0,
         }
     }
@@ -389,11 +395,14 @@ pub async fn load_workout_settings(
         Option<f64>,
         Option<i64>,
         i64,
+        i64,
+        i64,
     );
     let row: Option<RowTuple> = sqlx::query_as(
         "SELECT enabled, mode, equipment, days_per_week, prefer_low_impact,
                 protein_g_per_kg, anchor_weight_kg, manual_calories_backup,
-                manual_protein_backup, manual_water_backup, updated_at
+                manual_protein_backup, manual_water_backup,
+                musculo_admin_mode, running_familiar, updated_at
          FROM user_workout_settings WHERE user_id = ?",
     )
     .bind(user_id)
@@ -411,6 +420,8 @@ pub async fn load_workout_settings(
         cal_bak,
         prot_bak,
         water_bak,
+        musculo_admin_mode,
+        running_familiar,
         updated_at,
     )) = row
     else {
@@ -428,6 +439,8 @@ pub async fn load_workout_settings(
         manual_calories_backup: cal_bak,
         manual_protein_backup: prot_bak,
         manual_water_backup: water_bak,
+        musculo_admin_mode: musculo_admin_mode == 1,
+        running_familiar: running_familiar == 1,
         updated_at,
     })
 }
@@ -480,14 +493,16 @@ pub async fn save_workout_settings_and_targets(
         next.anchor_weight_kg = next.anchor_weight_kg.or(prev.anchor_weight_kg);
     }
 
+    next.musculo_admin_mode = next.musculo_admin_mode || prev.musculo_admin_mode;
     next.updated_at = now_ms;
 
     sqlx::query(
         "INSERT INTO user_workout_settings (
             user_id, enabled, mode, equipment, days_per_week, prefer_low_impact,
             protein_g_per_kg, anchor_weight_kg, manual_calories_backup,
-            manual_protein_backup, manual_water_backup, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            manual_protein_backup, manual_water_backup, musculo_admin_mode,
+            running_familiar, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
             enabled = excluded.enabled,
             mode = excluded.mode,
@@ -499,6 +514,8 @@ pub async fn save_workout_settings_and_targets(
             manual_calories_backup = excluded.manual_calories_backup,
             manual_protein_backup = excluded.manual_protein_backup,
             manual_water_backup = excluded.manual_water_backup,
+            musculo_admin_mode = MAX(user_workout_settings.musculo_admin_mode, excluded.musculo_admin_mode),
+            running_familiar = excluded.running_familiar,
             updated_at = excluded.updated_at",
     )
     .bind(user_id)
@@ -512,6 +529,8 @@ pub async fn save_workout_settings_and_targets(
     .bind(next.manual_calories_backup)
     .bind(next.manual_protein_backup)
     .bind(next.manual_water_backup)
+    .bind(if next.musculo_admin_mode { 1_i64 } else { 0_i64 })
+    .bind(if next.running_familiar { 1_i64 } else { 0_i64 })
     .bind(now_ms)
     .execute(db)
     .await?;
@@ -1000,6 +1019,9 @@ pub async fn sync_and_get_adherence(
     if !settings.enabled {
         return Ok(None);
     }
+    if musculo::is_musculo_user(db, user_id, settings).await? {
+        return musculo::sync_musculo_adherence(db, user_id, local_date, settings).await;
+    }
     let date = NaiveDate::parse_from_str(local_date, "%Y-%m-%d")
         .unwrap_or_else(|_| Utc::now().date_naive());
 
@@ -1125,6 +1147,10 @@ pub async fn morning_coach_workout_addon(
     if !settings.enabled {
         return Ok(None);
     }
+    if musculo::is_musculo_user(db, user_id, &settings).await? {
+        return musculo::morning_coach_addon(db, user_id, local_date, sleep_today_mins, &settings)
+            .await;
+    }
     let adh = sync_and_get_adherence(db, user_id, local_date, &settings).await?;
     let readiness = adh
         .as_ref()
@@ -1182,6 +1208,16 @@ pub async fn daily_report_workout_addon(
     let settings = load_workout_settings(db, user_id).await?;
     if !settings.enabled {
         return Ok(None);
+    }
+    if musculo::is_musculo_user(db, user_id, &settings).await? {
+        return musculo::daily_report_addon(
+            db,
+            user_id,
+            local_date,
+            protein_today_g,
+            sleep_today_mins,
+        )
+        .await;
     }
     let adh = sync_and_get_adherence(db, user_id, local_date, &settings).await?;
     let date = NaiveDate::parse_from_str(local_date, "%Y-%m-%d")
@@ -1277,9 +1313,14 @@ pub async fn post_meal_protein_rescue_tip(
         return Ok(None);
     }
 
+    let program_label = if musculo::is_musculo_user(db, user_id, &settings).await? {
+        "MUSCULO GYM".to_owned()
+    } else {
+        settings.mode.as_str().to_uppercase()
+    };
+
     Ok(Some(format!(
-        "\nTips Program {}: sisa ~{} kkal untuk mengejar ~{} g protein malam ini — pilih lauk padat protein rendah minyak (mis. dada ayam bakar/pop tanpa kulit, pepes ikan, putih telur, atau tempe kukus/bakar).",
-        settings.mode.as_str().to_uppercase(),
+        "\nTips Program {program_label}: sisa ~{} kkal untuk mengejar ~{} g protein malam ini — pilih lauk padat protein rendah minyak (mis. dada ayam bakar/pop tanpa kulit, pepes ikan, putih telur, atau tempe kukus/bakar).",
         (t_cal - kcal_today).max(0.0).round() as i64,
         rem_prot.round() as i64
     )))
@@ -1326,7 +1367,11 @@ pub async fn build_workout_ai_context(
     }
 
     let settings = load_workout_settings(db, user_id).await?;
-    if settings.enabled {
+    if musculo::is_musculo_user(db, user_id, &settings).await? {
+        let musculo_ctx =
+            musculo::build_musculo_ai_context(db, user_id, local_date, &settings).await?;
+        out.push_str(&musculo_ctx);
+    } else if settings.enabled {
         let adh = sync_and_get_adherence(db, user_id, local_date, &settings).await?;
         let readiness = adh
             .as_ref()

@@ -1051,9 +1051,127 @@ async fn handle_program_telegram_command(
         .to_string();
 
     let mut settings = load_workout_settings(&state.db, user_id).await?;
+    let is_musculo = crate::workout::musculo::is_musculo_user(&state.db, user_id, &settings).await?;
     let arg = raw_arg.trim().to_lowercase();
     let mut changed_settings = false;
     let mut changed_summary = false;
+
+    if is_musculo {
+        match arg.as_str() {
+            "" | "today" | "status" => {}
+            "on" | "aktif" => {
+                settings.enabled = true;
+                settings = save_workout_settings_and_targets(
+                    &state.db,
+                    user_id,
+                    settings,
+                    &local_date,
+                    now_ms,
+                )
+                .await?;
+                changed_settings = true;
+                changed_summary = true;
+            }
+            "off" | "nonaktif" => {
+                settings.enabled = false;
+                settings = save_workout_settings_and_targets(
+                    &state.db,
+                    user_id,
+                    settings,
+                    &local_date,
+                    now_ms,
+                )
+                .await?;
+                changed_settings = true;
+                changed_summary = true;
+            }
+            "rest" | "istirahat" => {
+                if !settings.enabled {
+                    settings.enabled = true;
+                    settings = save_workout_settings_and_targets(
+                        &state.db,
+                        user_id,
+                        settings,
+                        &local_date,
+                        now_ms,
+                    )
+                    .await?;
+                    changed_settings = true;
+                }
+                let _ = crate::workout::musculo::upsert_musculo_log(
+                    &state.db,
+                    user_id,
+                    crate::workout::musculo::MusculoLogInput {
+                        local_date: local_date.clone(),
+                        timestamp_ms: Some(now_ms),
+                        status: "rest".to_owned(),
+                        light_kind: None,
+                        did_strength_training: false,
+                        plan_key: None,
+                        outbound: None,
+                        inbound: None,
+                        outbound_minutes: 0,
+                        inbound_minutes: 0,
+                        soreness: None,
+                        treadmill_type: None,
+                        treadmill_minutes: 0,
+                        treadmill_rpe: 0,
+                        strength_duration: 0,
+                        strength_rpe: 0,
+                        duration: 0,
+                        rpe: 0,
+                        is_hard_treadmill: false,
+                        is_heavy_legs: false,
+                        is_heavy_strength: false,
+                        exercises_actual: vec![],
+                        notes: "Dicatat via Telegram /program rest".to_owned(),
+                    },
+                    now_ms,
+                )
+                .await?;
+                changed_summary = true;
+            }
+            _ => {}
+        }
+
+        if let Some(cfg) = state.convex.as_ref() {
+            if changed_settings {
+                let _ = crate::convex::push_user_workout_settings_to_convex(
+                    &state.db,
+                    &state.http,
+                    cfg,
+                    user_id,
+                )
+                .await;
+            }
+            if changed_summary {
+                let _ = push_user_today_summary(&state.db, &state.http, cfg, user_id).await;
+            }
+        }
+
+        let (sleep_mins, _) =
+            crate::db::overnight_sleep_for_date(&state.db, user_id, &local_date, &tz_name).await?;
+        let body = crate::workout::musculo::format_musculo_telegram_status(
+            &state.db,
+            user_id,
+            &settings,
+            &local_date,
+            sleep_mins,
+        )
+        .await?;
+        let keyboard = if !settings.enabled {
+            InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                "Aktifkan Musculo Gym",
+                "prog:on",
+            )]])
+        } else {
+            InlineKeyboardMarkup::new(vec![vec![
+                InlineKeyboardButton::callback("🛌 Rest Hari Ini", "prog:rest"),
+                InlineKeyboardButton::callback("Matikan", "prog:off"),
+            ]])
+        };
+        return Ok((body, keyboard));
+    }
 
     match arg.as_str() {
         "" | "today" | "status" => {}

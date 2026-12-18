@@ -21,6 +21,7 @@ pub const ALLOWED_COMMAND_TYPES: &[&str] = &[
     "log_water",
     "log_weight",
     "log_workout_session",
+    "log_musculo_session",
     "import_wearable_rows",
 ];
 
@@ -136,6 +137,10 @@ pub struct RemoteSettings {
     pub manual_protein_backup: Option<f64>,
     #[serde(default)]
     pub manual_water_backup: Option<i64>,
+    #[serde(default)]
+    pub running_familiar: Option<bool>,
+    #[serde(default)]
+    pub is_admin: Option<bool>,
     #[serde(default)]
     pub source_priorities: Vec<RemotePriority>,
     pub updated_at: i64,
@@ -613,6 +618,7 @@ impl<'a> ConvexClient<'a> {
             "workoutDaysPerWeek": ws.days_per_week,
             "workoutPreferLowImpact": ws.prefer_low_impact,
             "workoutProteinPerKg": ws.protein_g_per_kg,
+            "runningFamiliar": ws.running_familiar,
             "updatedAt": ws.updated_at,
         });
         if let Some(obj) = body.as_object_mut() {
@@ -868,6 +874,33 @@ pub async fn execute_command(
             .await?;
             if let Some(cfg) = convex {
                 let summary = recompute_daily_summary(db, user_id, local_date).await?;
+                let client = ConvexClient { http, config: cfg };
+                let _ = client.push_daily_summary(&summary).await;
+            }
+        }
+        "log_musculo_session" => {
+            let tz_name = user_timezone(db, user_id).await?;
+            let default_today = local_date_for_tz(chrono::Utc::now(), &tz_name)
+                .format("%Y-%m-%d")
+                .to_string();
+            let local_date = payload
+                .get("localDate")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&default_today)
+                .to_owned();
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            if payload.get("reset").and_then(|v| v.as_bool()) == Some(true) {
+                crate::workout::musculo::delete_musculo_log(db, user_id, &local_date).await?;
+            } else {
+                let mut input: crate::workout::musculo::MusculoLogInput =
+                    serde_json::from_value(payload.clone())
+                        .context("payload log_musculo_session tidak valid")?;
+                input.local_date = local_date.clone();
+                let _ = crate::workout::musculo::upsert_musculo_log(db, user_id, input, now_ms)
+                    .await?;
+            }
+            if let Some(cfg) = convex {
+                let summary = recompute_daily_summary(db, user_id, &local_date).await?;
                 let client = ConvexClient { http, config: cfg };
                 let _ = client.push_daily_summary(&summary).await;
             }
@@ -1153,7 +1186,11 @@ pub async fn sync_settings_to_sqlite(
             }
         }
 
-        if let Some(enabled) = s.workout_program_enabled {
+        if s.workout_program_enabled.is_some()
+            || s.is_admin.unwrap_or(false)
+            || s.running_familiar.is_some()
+        {
+            let enabled = s.workout_program_enabled.unwrap_or(false);
             let mode = s
                 .workout_program_mode
                 .as_deref()
@@ -1167,15 +1204,18 @@ pub async fn sync_settings_to_sqlite(
             let days = s.workout_days_per_week.unwrap_or(4).clamp(2, 6);
             let low_imp = s.workout_prefer_low_impact.unwrap_or(false);
             let prot_mult = s.workout_protein_per_kg.unwrap_or(1.6).clamp(1.4, 2.2);
+            let musculo_admin = if s.is_admin.unwrap_or(false) { 1_i64 } else { 0_i64 };
+            let running_fam = s.running_familiar.map(|b| if b { 1_i64 } else { 0_i64 });
 
             sqlx::query(
                 "INSERT INTO user_workout_settings (
                     user_id, enabled, mode, equipment, days_per_week, prefer_low_impact,
                     protein_g_per_kg, anchor_weight_kg, manual_calories_backup,
-                    manual_protein_backup, manual_water_backup, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    manual_protein_backup, manual_water_backup, musculo_admin_mode,
+                    running_familiar, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0), ?)
                  ON CONFLICT(user_id) DO UPDATE SET
-                    enabled = excluded.enabled,
+                    enabled = CASE WHEN ? IS NOT NULL THEN excluded.enabled ELSE user_workout_settings.enabled END,
                     mode = excluded.mode,
                     equipment = excluded.equipment,
                     days_per_week = excluded.days_per_week,
@@ -1185,6 +1225,8 @@ pub async fn sync_settings_to_sqlite(
                     manual_calories_backup = COALESCE(excluded.manual_calories_backup, user_workout_settings.manual_calories_backup),
                     manual_protein_backup = COALESCE(excluded.manual_protein_backup, user_workout_settings.manual_protein_backup),
                     manual_water_backup = COALESCE(excluded.manual_water_backup, user_workout_settings.manual_water_backup),
+                    musculo_admin_mode = MAX(user_workout_settings.musculo_admin_mode, excluded.musculo_admin_mode),
+                    running_familiar = COALESCE(?, user_workout_settings.running_familiar),
                     updated_at = excluded.updated_at",
             )
             .bind(s.local_user_id)
@@ -1198,7 +1240,11 @@ pub async fn sync_settings_to_sqlite(
             .bind(s.manual_calories_backup)
             .bind(s.manual_protein_backup)
             .bind(s.manual_water_backup)
+            .bind(musculo_admin)
+            .bind(running_fam)
             .bind(s.updated_at)
+            .bind(s.workout_program_enabled.map(|b| if b { 1_i64 } else { 0_i64 }))
+            .bind(running_fam)
             .execute(&mut *tx)
             .await?;
         }

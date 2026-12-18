@@ -225,6 +225,14 @@ export const getDashboardState = query({
           }
         : null;
     const heartbeats = await ctx.db.query("workerHeartbeats").take(5);
+    const musculoLogs =
+      user.role === "admin"
+        ? await ctx.db
+            .query("musculoGymLogs")
+            .withIndex("by_user_date", (q) => q.eq("userId", user._id))
+            .order("desc")
+            .take(28)
+        : [];
 
     return {
       user,
@@ -242,6 +250,7 @@ export const getDashboardState = query({
         : null,
       recentCommands,
       summaries: summaries.reverse(),
+      musculoLogs: musculoLogs.reverse(),
       latestKnownWeight,
       workerHeartbeat: heartbeats[0] ?? null,
     };
@@ -273,6 +282,7 @@ export const updateSettings = mutation({
     workoutDaysPerWeek: v.optional(v.number()),
     workoutPreferLowImpact: v.optional(v.boolean()),
     workoutProteinPerKg: v.optional(v.number()),
+    runningFamiliar: v.optional(v.boolean()),
     anchorWeightKg: v.optional(v.number()),
     manualCaloriesBackup: v.optional(v.number()),
     manualProteinBackup: v.optional(v.number()),
@@ -319,6 +329,9 @@ export const updateSettings = mutation({
       ...(args.workoutProteinPerKg !== undefined
         ? { workoutProteinPerKg: args.workoutProteinPerKg }
         : {}),
+      ...(args.runningFamiliar !== undefined
+        ? { runningFamiliar: args.runningFamiliar }
+        : {}),
       ...(args.anchorWeightKg !== undefined
         ? { anchorWeightKg: args.anchorWeightKg }
         : {}),
@@ -359,6 +372,7 @@ export const enqueueCommand = mutation({
       v.literal("log_water"),
       v.literal("log_weight"),
       v.literal("log_workout_session"),
+      v.literal("log_musculo_session"),
       v.literal("import_wearable_rows"),
     ),
     payloadJson: v.string(),
@@ -757,6 +771,396 @@ export const setWorkoutDayState = mutation({
           completed: args.completed,
         }),
         idempotencyKey: `log_workout_session:${user._id}:${args.localDate}:${now}`,
+        status: "pending",
+        attempts: 0,
+        maxAttempts: 3,
+        ttlExpiresAt: now + COMMAND_TTL_MS,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    return { ok: true };
+  },
+});
+
+export const logMusculoSession = mutation({
+  args: {
+    externalAuthId: v.string(),
+    localDate: v.string(),
+    reset: v.optional(v.boolean()),
+    timestampMs: v.optional(v.number()),
+    status: v.optional(
+      v.union(v.literal("rest"), v.literal("light"), v.literal("gym")),
+    ),
+    lightKind: v.optional(v.string()),
+    didStrengthTraining: v.optional(v.boolean()),
+    planKey: v.optional(v.string()),
+    outbound: v.optional(v.string()),
+    inbound: v.optional(v.string()),
+    outboundMinutes: v.optional(v.number()),
+    inboundMinutes: v.optional(v.number()),
+    soreness: v.optional(
+      v.union(
+        v.literal("segar"),
+        v.literal("agak_pegal"),
+        v.literal("sangat_pegal"),
+      ),
+    ),
+    treadmillType: v.optional(v.string()),
+    treadmillMinutes: v.optional(v.number()),
+    treadmillRpe: v.optional(v.number()),
+    strengthDuration: v.optional(v.number()),
+    strengthRpe: v.optional(v.number()),
+    duration: v.optional(v.number()),
+    rpe: v.optional(v.number()),
+    isHardTreadmill: v.optional(v.boolean()),
+    isHeavyLegs: v.optional(v.boolean()),
+    isHeavyStrength: v.optional(v.boolean()),
+    exercisesActual: v.optional(
+      v.array(
+        v.object({
+          name: v.string(),
+          actual: v.string(),
+        }),
+      ),
+    ),
+    notes: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx, args.externalAuthId);
+    if (user.role !== "admin") {
+      throw new Error("Fitur Musculo Gym khusus untuk akun admin.");
+    }
+    const now = Date.now();
+    const existingLog = await ctx.db
+      .query("musculoGymLogs")
+      .withIndex("by_user_date", (q) =>
+        q.eq("userId", user._id).eq("localDate", args.localDate),
+      )
+      .unique();
+    const existingSummary = await ctx.db
+      .query("dailySummaries")
+      .withIndex("by_user_date", (q) =>
+        q.eq("userId", user._id).eq("localDate", args.localDate),
+      )
+      .unique();
+
+    if (args.reset === true) {
+      if (existingLog) {
+        await ctx.db.delete(existingLog._id);
+      }
+      if (existingSummary) {
+        await ctx.db.patch(existingSummary._id, {
+          workoutAdherenceStatus: "planned",
+          workoutCompletedSource: undefined,
+          computedAt: now,
+        });
+      }
+      if ((user.localUserId ?? 0) > 0) {
+        await ctx.db.insert("commands", {
+          userId: user._id,
+          localUserId: user.localUserId ?? 0,
+          type: "log_musculo_session",
+          payloadJson: JSON.stringify({
+            localDate: args.localDate,
+            reset: true,
+          }),
+          idempotencyKey: `log_musculo_session:reset:${user._id}:${args.localDate}:${now}`,
+          status: "pending",
+          attempts: 0,
+          maxAttempts: 3,
+          ttlExpiresAt: now + COMMAND_TTL_MS,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return { ok: true, reset: true };
+    }
+
+    const status = args.status ?? "rest";
+    const tsMs = args.timestampMs ?? now;
+    const notes = (args.notes ?? "").trim();
+
+    let doc: {
+      timestampMs: number;
+      status: "rest" | "light" | "gym";
+      lightKind: string;
+      didStrengthTraining: boolean;
+      planKey: string;
+      outbound: string;
+      inbound: string;
+      outboundMinutes: number;
+      inboundMinutes: number;
+      soreness: "segar" | "agak_pegal" | "sangat_pegal";
+      treadmillType: string;
+      treadmillMinutes: number;
+      treadmillRpe: number;
+      treadmillLoad: number;
+      strengthDuration: number;
+      strengthRpe: number;
+      strengthLoad: number;
+      duration: number;
+      rpe: number;
+      sessionLoad: number;
+      aerobicMinutes: number;
+      isHardTreadmill: boolean;
+      isHeavyLegs: boolean;
+      isHeavyStrength: boolean;
+      exercisesActual: Array<{ name: string; actual: string }>;
+      notes: string;
+    };
+
+    let sessionKey = "musculo_rest";
+    let sessionTitle = "Musculo Gym · Rest Penuh";
+    let readinessChoice = "full";
+
+    if (status === "rest") {
+      doc = {
+        timestampMs: tsMs,
+        status: "rest",
+        lightKind: "none",
+        didStrengthTraining: false,
+        planKey: "none",
+        outbound: "none",
+        inbound: "none",
+        outboundMinutes: 0,
+        inboundMinutes: 0,
+        soreness: "segar",
+        treadmillType: "none",
+        treadmillMinutes: 0,
+        treadmillRpe: 0,
+        treadmillLoad: 0,
+        strengthDuration: 0,
+        strengthRpe: 0,
+        strengthLoad: 0,
+        duration: 0,
+        rpe: 0,
+        sessionLoad: 0,
+        aerobicMinutes: 0,
+        isHardTreadmill: false,
+        isHeavyLegs: false,
+        isHeavyStrength: false,
+        exercisesActual: [],
+        notes,
+      };
+    } else if (status === "light") {
+      const lightKind =
+        args.lightKind === "mobilitas" ? "mobilitas" : "jalan_santai";
+      const dur = Math.max(0, Math.round(args.duration ?? 0));
+      const rpe = dur > 0 ? Math.min(10, Math.max(1, Math.round(args.rpe ?? 3))) : 0;
+      const load = dur * rpe;
+      const soreness = args.soreness ?? "segar";
+      doc = {
+        timestampMs: tsMs,
+        status: "light",
+        lightKind,
+        didStrengthTraining: false,
+        planKey: "none",
+        outbound: "none",
+        inbound: "none",
+        outboundMinutes: 0,
+        inboundMinutes: 0,
+        soreness,
+        treadmillType: "none",
+        treadmillMinutes: 0,
+        treadmillRpe: 0,
+        treadmillLoad: 0,
+        strengthDuration: 0,
+        strengthRpe: 0,
+        strengthLoad: 0,
+        duration: dur,
+        rpe,
+        sessionLoad: load,
+        aerobicMinutes: dur,
+        isHardTreadmill: false,
+        isHeavyLegs: false,
+        isHeavyStrength: false,
+        exercisesActual: [],
+        notes,
+      };
+      sessionKey = "musculo_light";
+      sessionTitle = `Musculo Gym · ${lightKind === "mobilitas" ? "Mobilitas" : "Jalan Santai"} (${dur} mnt)`;
+      readinessChoice =
+        soreness === "agak_pegal"
+          ? "light"
+          : soreness === "sangat_pegal"
+            ? "recovery"
+            : "full";
+    } else {
+      const outbound =
+        args.outbound === "motor" || args.outbound === "lari"
+          ? args.outbound
+          : "jalan";
+      const inbound =
+        args.inbound === "motor" || args.inbound === "lari"
+          ? args.inbound
+          : "jalan";
+      const outboundMinutes =
+        outbound === "jalan" || outbound === "lari"
+          ? Math.max(0, Math.round(args.outboundMinutes ?? 0))
+          : 0;
+      const inboundMinutes =
+        inbound === "jalan" || inbound === "lari"
+          ? Math.max(0, Math.round(args.inboundMinutes ?? 0))
+          : 0;
+      const soreness = args.soreness ?? "segar";
+      const planKey =
+        args.planKey === "A" ||
+        args.planKey === "B" ||
+        args.planKey === "C" ||
+        args.planKey === "upper_light" ||
+        args.planKey === "none"
+          ? args.planKey
+          : "A";
+      const didStrengthTraining =
+        Boolean(args.didStrengthTraining) &&
+        (planKey === "A" ||
+          planKey === "B" ||
+          planKey === "C" ||
+          planKey === "upper_light");
+      const treadmillType =
+        args.treadmillType === "walk" ||
+        args.treadmillType === "easy" ||
+        args.treadmillType === "threshold" ||
+        args.treadmillType === "vo2max_4x4"
+          ? args.treadmillType
+          : "none";
+      const treadmillMinutes =
+        treadmillType === "none"
+          ? 0
+          : Math.max(0, Math.round(args.treadmillMinutes ?? 0));
+      const treadmillRpe =
+        treadmillMinutes > 0
+          ? Math.min(10, Math.max(1, Math.round(args.treadmillRpe ?? 5)))
+          : 0;
+      const treadmillLoad = treadmillMinutes * treadmillRpe;
+      const strengthDuration =
+        didStrengthTraining || planKey === "upper_light"
+          ? Math.max(0, Math.round(args.strengthDuration ?? 0))
+          : 0;
+      const strengthRpe =
+        strengthDuration > 0
+          ? Math.min(10, Math.max(1, Math.round(args.strengthRpe ?? 7)))
+          : 0;
+      const strengthLoad = strengthDuration * strengthRpe;
+      const sessionLoad = strengthLoad + treadmillLoad;
+      const duration = strengthDuration + treadmillMinutes;
+      const rpe = duration > 0 ? Math.round(sessionLoad / duration) : 0;
+      const aerobicMinutes =
+        outboundMinutes + inboundMinutes + treadmillMinutes;
+      const isHardTreadmill =
+        Boolean(args.isHardTreadmill) ||
+        treadmillType === "threshold" ||
+        treadmillType === "vo2max_4x4" ||
+        (treadmillMinutes >= 20 && treadmillRpe >= 8);
+      const isHeavyLegs =
+        Boolean(args.isHeavyLegs) ||
+        (didStrengthTraining && planKey === "A") ||
+        (didStrengthTraining && planKey === "C" && strengthRpe >= 8);
+      const isHeavyStrength =
+        Boolean(args.isHeavyStrength) ||
+        (didStrengthTraining && strengthRpe >= 7);
+      const exercisesActual = (args.exercisesActual ?? [])
+        .map((e) => ({ name: e.name.trim(), actual: e.actual.trim() }))
+        .filter((e) => e.name.length > 0 && e.actual.length > 0);
+
+      doc = {
+        timestampMs: tsMs,
+        status: "gym",
+        lightKind: "none",
+        didStrengthTraining,
+        planKey,
+        outbound,
+        inbound,
+        outboundMinutes,
+        inboundMinutes,
+        soreness,
+        treadmillType,
+        treadmillMinutes,
+        treadmillRpe,
+        treadmillLoad,
+        strengthDuration,
+        strengthRpe,
+        strengthLoad,
+        duration,
+        rpe,
+        sessionLoad,
+        aerobicMinutes,
+        isHardTreadmill,
+        isHeavyLegs,
+        isHeavyStrength,
+        exercisesActual,
+        notes,
+      };
+      sessionKey = `musculo_gym_${planKey}`;
+      const commLabel =
+        outbound === inbound
+          ? `${outbound.charAt(0).toUpperCase() + outbound.slice(1)} PP`
+          : `${outbound}–${inbound}`;
+      sessionTitle = `Musculo Gym · ${didStrengthTraining || planKey === "upper_light" ? `Beban ${planKey}` : "Treadmill"} (${commLabel})`;
+      readinessChoice =
+        soreness === "agak_pegal"
+          ? "light"
+          : soreness === "sangat_pegal"
+            ? "recovery"
+            : "full";
+    }
+
+    if (existingLog) {
+      await ctx.db.patch(existingLog._id, {
+        localUserId: user.localUserId ?? 0,
+        ...doc,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert("musculoGymLogs", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        localDate: args.localDate,
+        ...doc,
+        updatedAt: now,
+      });
+    }
+
+    if (existingSummary) {
+      await ctx.db.patch(existingSummary._id, {
+        workoutSessionKey: sessionKey,
+        workoutSessionTitle: sessionTitle,
+        workoutReadinessChoice: readinessChoice,
+        workoutAdherenceStatus: "completed_manual",
+        workoutCompletedSource: "web",
+        computedAt: now,
+      });
+    } else {
+      await ctx.db.insert("dailySummaries", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        localDate: args.localDate,
+        caloriesKcal: 0,
+        proteinGrams: 0,
+        carbsGrams: 0,
+        fatGrams: 0,
+        waterMl: 0,
+        workoutSessionKey: sessionKey,
+        workoutSessionTitle: sessionTitle,
+        workoutReadinessChoice: readinessChoice,
+        workoutAdherenceStatus: "completed_manual",
+        workoutCompletedSource: "web",
+        computedAt: now,
+      });
+    }
+
+    if ((user.localUserId ?? 0) > 0) {
+      await ctx.db.insert("commands", {
+        userId: user._id,
+        localUserId: user.localUserId ?? 0,
+        type: "log_musculo_session",
+        payloadJson: JSON.stringify({
+          localDate: args.localDate,
+          ...doc,
+        }),
+        idempotencyKey: `log_musculo_session:${user._id}:${args.localDate}:${now}`,
         status: "pending",
         attempts: 0,
         maxAttempts: 3,
